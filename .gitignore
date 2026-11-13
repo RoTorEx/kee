@@ -18,3 +18,9 @@ __pycache__/
 .ruff_cache/
 
 .vibe/KERNEL_SOURCE
+
+*.kdbx
+*.kdbx.*
+*.key
+*.pem
+scratch/

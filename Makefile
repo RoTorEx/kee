@@ -1,3 +1,46 @@
+.DEFAULT_GOAL := check
+export CARGO_TARGET_DIR := $(HOME)/construction_side/kee/target
+
+.PHONY: check install build test lint fmt run install-local release release-push package publish
+
+check: lint test
+
+install:
+	cargo fetch --locked
+
+build:
+	cargo build --release --locked
+
+test:
+	cargo test --locked
+	python3 -m unittest discover -s tests -p 'test_*.py'
+
+lint:
+	cargo fmt --all -- --check
+	cargo clippy --locked --all-targets -- -D warnings
+	git diff --check
+
+fmt:
+	cargo fmt --all
+
+run:
+	cargo run --locked -- add
+
+install-local: build
+	python3 tools/delivery.py install
+
+release:
+	python3 tools/release.py
+
+release-push:
+	python3 tools/release.py push
+
+package: build
+	python3 tools/delivery.py package
+
+publish: build
+	python3 tools/delivery.py publish
+
 .PHONY: vibe-kernel-path vibe-kernel-set vibe-pull
 
 vibe-kernel-path:

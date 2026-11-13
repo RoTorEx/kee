@@ -1,0 +1,35 @@
+[package]
+name = "kee"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.89"
+description = "A small interactive macOS inbox for KeePass databases"
+license = "MIT"
+repository = "https://github.com/RoTorEx/kee"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+chrono = "0.4"
+clap = { version = "4", features = ["derive"] }
+console = "0.16"
+crossterm = "0.29"
+dialoguer = "0.12"
+flate2 = "1"
+fs2 = "0.4"
+keepass = { version = "=0.15.5", features = ["save_kdbx4"] }
+rpassword = "7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+shlex = "1"
+tempfile = "3"
+trash = "5"
+uuid = { version = "1", features = ["v4"] }
+xmltree = "0.11"
+zeroize = "1"
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1

@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-11-13
+
+
 - Add a readable three-step kee add dialogue with optional username and hidden
   multiline text stored in a protected Advanced field named Input.
 - Attach multiple dragged files whole into root-level _inbox; move unchanged

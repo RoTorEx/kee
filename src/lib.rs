@@ -1,7 +1,12 @@
 pub mod config;
 pub mod input;
+pub mod read;
 pub mod vault;
 
 #[cfg(test)]
 #[path = "../tests/native/cases.rs"]
 mod native_tests;
+
+#[cfg(test)]
+#[path = "../tests/native/read_cases.rs"]
+mod native_read_tests;

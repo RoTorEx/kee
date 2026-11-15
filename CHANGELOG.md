@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+- Add kee read with a separate metadata-only dev catalog, exact unique entry
+  lookup, selected environment/stdin delivery and no default secret output.
+- Add a native Terminal unlock helper that keeps master input out of caller
+  output, with request identifiers, bounded waits and private in-memory IPC.
+- Preserve binary attachment bytes through native export into a private FIFO;
+  attachment-export stdout can alter non-UTF-8 bytes. No regular plaintext
+  attachment file is created.
+- Document project, repo-independent agent and time-limited SSH POC boundaries.
+
 ## [0.1.0] - 2026-11-13
 
 

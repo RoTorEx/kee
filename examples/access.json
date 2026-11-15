@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "database": "/absolute/path/to/developer-secrets.kdbx",
+  "cli": "/Applications/KeePassXC.app/Contents/MacOS/keepassxc-cli",
+  "secrets": {
+    "cloudflare-example-dns": {
+      "entry": "infra/cloudflare/example-com/dns",
+      "field": "Input",
+      "env": "CLOUDFLARE_API_TOKEN",
+      "description": "DNS operations for the selected zone"
+    },
+    "hetzner-personal": {
+      "entry": "infra/hetzner/personal/cloud",
+      "field": "Input",
+      "env": "HCLOUD_TOKEN",
+      "description": "Cloud operations in the selected project"
+    },
+    "ssh-vps": {
+      "entry": "infra/ssh/vps",
+      "attachment": "private.key",
+      "description": "Load an SSH private key into a time-limited agent"
+    }
+  }
+}

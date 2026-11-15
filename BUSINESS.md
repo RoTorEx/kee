@@ -2,9 +2,10 @@
 
 ## Purpose and actor
 
-Alex needs a quick local way to capture secrets and files in his existing
-KeePass vault, then organize them later. A useful result is a verified encrypted
-entry after a short dialogue, without manual attachment and Advanced-field editing.
+Alex needs a quick local way to capture secrets and files, then retrieve a
+selected dev credential for a project or an administrative command. Personal
+passwords and dev credentials should use separate databases. Capture produces a
+verified encrypted entry; read delivers a selected value without printing it.
 
 ## Flow and concepts
 
@@ -20,7 +21,9 @@ originals. Cleanup failure is reported as a successful save with originals retai
 
 ## Invariants
 
-- No secrets in logs, reports, arguments, environment configuration or Git.
+- No master passwords in logs, arguments, environment, configuration or Git.
+- Selected dev values reach only a requested consumer's environment or stdin;
+  kee does not print them. A malicious consumer can still disclose its value.
 - No plaintext vault exports or staging files.
 - Preserve existing records, histories, attachments, settings and pairing metadata.
 - Never overwrite a record based on its title.
@@ -44,11 +47,15 @@ originals. Cleanup failure is reported as a successful save with originals retai
 
 `src/main.rs` owns the dialogue; `input.rs` owns path/text distinction and source
 identity; `vault.rs` owns merge, preservation, backup, commit and Trash;
-`config.rs` owns path-only settings; `update.rs` and `tools/` own delivery.
+`config.rs` owns path-only capture settings; `read.rs` owns the separate dev
+catalog, selected-value delivery and native Terminal unlock IPC. `business/read.md`
+defines read authentication and its security boundary. `update.rs` and `tools/`
+own delivery.
 
 ## Boundaries
 
-This capture CLI does not classify or split files, scan the machine, rotate
-credentials, cache master passwords, supply project environments, or isolate an
-agent from all secrets. Whole-file capture stays unchanged during the separate
-secret consolidation described in TASK.md.
+This CLI does not classify or split captured files, scan the machine, rotate
+credentials, cache master passwords or isolate an agent from same-user malware.
+The caller loads ordinary project configuration; read overlays one named value.
+It neither migrates the existing personal vault nor creates a real dev vault.
+Whole-file capture stays unchanged during the consolidation in TASK.md.

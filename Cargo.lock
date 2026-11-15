@@ -707,6 +707,7 @@ dependencies = [
  "flate2",
  "fs2",
  "keepass",
+ "libc",
  "rpassword",
  "serde",
  "serde_json",

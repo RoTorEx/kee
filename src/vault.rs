@@ -48,7 +48,7 @@ pub fn gui_running() -> Result<bool> {
     Ok(false)
 }
 
-fn native(
+pub(crate) fn native(
     config: &Config,
     verb: &str,
     args: &[&std::ffi::OsStr],

@@ -15,18 +15,21 @@ use dialoguer::{Input, theme::ColorfulTheme};
 use kee::{
     config::{self, Config},
     input::{self, Payload},
+    read,
     vault::{self, Draft},
 };
 use std::{
+    ffi::OsString,
     io::{self, IsTerminal, Write},
     path::PathBuf,
+    time::Duration,
 };
 use zeroize::Zeroizing;
 
 #[derive(Parser)]
 #[command(
     version,
-    about = "A small, private inbox for your KeePass database",
+    about = "Local capture and selected credential delivery for KeePass",
     after_help = "Secrets are entered locally and hidden. Files are attached whole, then moved to Trash after verified save."
 )]
 struct Cli {
@@ -36,6 +39,32 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Deliver one named dev secret to a command, without printing it
+    Read {
+        #[arg(required_unless_present = "list", conflicts_with = "list")]
+        name: Option<String>,
+        /// Metadata-only alias map; defaults to ~/.toolbelt/kee/access.json
+        #[arg(long)]
+        catalog: Option<PathBuf>,
+        /// List configured names and descriptions without unlocking a database
+        #[arg(long)]
+        list: bool,
+        /// Request the password in a separate native Terminal window
+        #[arg(long, conflicts_with = "password_stdin")]
+        terminal: bool,
+        /// Explicit private-stdin automation; never put passwords in shell commands
+        #[arg(long)]
+        password_stdin: bool,
+        #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u64).range(1..=900))]
+        timeout_seconds: u64,
+        #[arg(last = true)]
+        command: Vec<OsString>,
+    },
+    #[command(name = "__read-unlock", hide = true)]
+    ReadUnlock {
+        #[arg(long)]
+        socket: PathBuf,
+    },
     /// Add protected text or file attachments through a short dialogue
     Add {
         /// Use another database for this entry
@@ -197,6 +226,50 @@ fn add(config: &Config) -> Result<()> {
 fn run() -> Result<()> {
     ensure!(cfg!(target_os = "macos"), "kee supports macOS only");
     match Cli::parse().command {
+        Commands::Read {
+            name,
+            catalog,
+            list,
+            terminal,
+            password_stdin,
+            timeout_seconds,
+            command,
+        } => {
+            read::disable_core_dumps()?;
+            let catalog = read::Catalog::load(catalog.as_deref())?;
+            if list {
+                ensure!(
+                    command.is_empty(),
+                    "--list does not accept a consumer command"
+                );
+                catalog.list();
+                return Ok(());
+            }
+            ensure!(
+                !command.is_empty(),
+                "A consumer command is required after --; kee read never prints secrets"
+            );
+            let name = name.context("Choose a configured secret name")?;
+            let binding = catalog
+                .secrets
+                .get(&name)
+                .context("Unknown secret name; use kee read --list")?;
+            let config = catalog.config();
+            config.validate()?;
+            let data = if terminal {
+                read::terminal_value(
+                    config,
+                    binding.clone(),
+                    name,
+                    Duration::from_secs(timeout_seconds),
+                )?
+            } else {
+                let password = read::prompt(password_stdin)?;
+                read::value(&config, binding, &password)?
+            };
+            std::process::exit(read::execute(binding, data, &command)?);
+        }
+        Commands::ReadUnlock { socket } => read::unlock_helper(&socket)?,
         Commands::Config {
             database,
             key_file,

@@ -10,8 +10,9 @@ verified encrypted entry; read delivers a selected value without printing it.
 ## Flow and concepts
 
 Choose `--scope life` for personal capture or `--scope tech` for developer
-credentials. Each label maps to a configured database path. An add asks for a title, optional username and one input. Text becomes protected
-`Input`. Paths always mean whole attachments, including `.env` and JSON. Several
+credentials. Each label maps to a configured database path. An add asks for
+a title, optional username, optional URL and masked input. Text becomes
+protected `Input`. Paths always mean whole attachments, including `.env` and JSON. Several
 dragged files belong to one entry. Each add has a new UUID. Root-level `_inbox`
 is the capture destination; subsequent organization belongs to the KeePass UI.
 There is no filesystem bucket, watcher, automatic parser or daemon.
@@ -39,7 +40,7 @@ originals. Cleanup failure is reported as a successful save with originals retai
 | --- | --- | --- |
 | `_inbox` | User-chosen root-level capture group. | Existing/new group round trips. |
 | `Input`, protected | User-chosen default Advanced field. | Exact value and protection read-back. |
-| 3 capture steps | Name, optional username, input; authentication is separate. | Terminal interaction checks. |
+| 4 capture steps | Name, optional username, optional URL and masked input. Authentication is separate. | Terminal interaction checks. |
 | Apple Silicon macOS | Initial host and native Trash target; Intel builds deferred. | Host build and installed binary. |
 | KDBX4 | Initial supported format; preserve native version and KDF. | Header verification before commit. |
 | 2 UUIDv4 values | Independent ephemeral delta key, about 244 random bits; never the master password. | Native delta merge. |

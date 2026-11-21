@@ -4,12 +4,13 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
 use console::{Term, style};
 use crossterm::{
+    cursor::MoveToColumn,
     event::{
         self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind,
         KeyModifiers,
     },
-    execute,
-    terminal::{disable_raw_mode, enable_raw_mode},
+    execute, queue,
+    terminal::{Clear, ClearType, disable_raw_mode, enable_raw_mode, size},
 };
 use dialoguer::{Input, theme::ColorfulTheme};
 use kee::{
@@ -22,9 +23,9 @@ use std::{
     ffi::OsString,
     io::{self, IsTerminal, Write},
     path::PathBuf,
-    time::Duration,
+    time::{Duration, Instant},
 };
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 #[derive(Parser)]
 #[command(
@@ -99,12 +100,25 @@ impl Drop for TerminalGuard {
     }
 }
 
+fn render_input(out: &mut impl Write, indicator: &str) -> Result<()> {
+    let width = size()?.0.saturating_sub(1) as usize;
+    let prompt = format!(
+        "  {} {} {indicator}",
+        style("4/4").cyan(),
+        style("Input ›").bold()
+    );
+    queue!(out, MoveToColumn(0), Clear(ClearType::UntilNewLine))?;
+    write!(out, "{}", console::truncate_str(&prompt, width, ""))?;
+    out.flush()?;
+    Ok(())
+}
+
 fn hidden_input() -> Result<Zeroizing<String>> {
-    eprint!("  {} {} ", style("3/3").cyan(), style("Input ›").bold());
-    io::stderr().flush()?;
     enable_raw_mode()?;
     let guard = TerminalGuard;
-    execute!(io::stderr(), EnableBracketedPaste)?;
+    let mut out = io::stderr().lock();
+    execute!(out, EnableBracketedPaste)?;
+    render_input(&mut out, "")?;
     let mut text = Zeroizing::new(String::new());
     loop {
         match event::read()? {
@@ -118,18 +132,29 @@ fn hidden_input() -> Result<Zeroizing<String>> {
                 KeyCode::Char('c' | 'd') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     bail!("Cancelled; nothing was saved")
                 }
-                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => text.clear(),
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    text.zeroize()
+                }
                 KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => text.push(c),
                 KeyCode::Backspace => {
                     text.pop();
                 }
-                _ => (),
+                _ => continue,
             },
-            _ => (),
+            Event::Resize(_, _) => (),
+            _ => continue,
         }
+        let count = text.chars().count();
+        let mut mask = "*".repeat(count.min(16));
+        if count > 16 {
+            mask.push_str(&format!(" ({count} characters)"));
+        }
+        render_input(&mut out, &mask)?;
     }
+    render_input(&mut out, "[hidden]")?;
+    drop(out);
     drop(guard);
-    eprintln!("{}", style("[hidden]").dim());
+    eprintln!();
     Ok(text)
 }
 
@@ -147,7 +172,7 @@ fn add(config: &Config) -> Result<()> {
     );
     eprintln!("  {}\n", style(config.database.display()).dim());
     let title: String = Input::with_theme(&theme)
-        .with_prompt("1/3  Name")
+        .with_prompt("1/4  Name")
         .validate_with(|s: &String| -> Result<(), &str> {
             if s.trim().is_empty() || s.chars().any(char::is_control) {
                 Err("Enter a short name without control characters")
@@ -157,8 +182,19 @@ fn add(config: &Config) -> Result<()> {
         })
         .interact_text()?;
     let username: String = Input::with_theme(&theme)
-        .with_prompt("2/3  Username · optional")
+        .with_prompt("2/4  Username · optional")
         .allow_empty(true)
+        .interact_text()?;
+    let url: String = Input::with_theme(&theme)
+        .with_prompt("3/4  URL · optional")
+        .allow_empty(true)
+        .validate_with(|url: &String| -> Result<(), &str> {
+            if url.chars().any(char::is_control) {
+                Err("Enter a URL without control characters")
+            } else {
+                Ok(())
+            }
+        })
         .interact_text()?;
     eprintln!(
         "\n  {}",
@@ -166,7 +202,7 @@ fn add(config: &Config) -> Result<()> {
     );
     eprintln!(
         "  {}\n",
-        style("Input is hidden. Pasted multiline text is supported. Esc cancels.").dim()
+        style("Input is masked. Backspace edits, Ctrl+U clears, Esc cancels.").dim()
     );
     let payload = loop {
         match input::parse(hidden_input()?) {
@@ -177,6 +213,7 @@ fn add(config: &Config) -> Result<()> {
     let draft = Draft {
         title: title.trim().to_owned(),
         username,
+        url: url.trim().to_owned(),
         payload,
     };
     eprintln!();
@@ -188,25 +225,33 @@ fn add(config: &Config) -> Result<()> {
             files.len()
         ),
     }
-    while vault::gui_running()? {
+    if vault::gui_running()? {
         eprintln!("\n  Save and quit KeePassXC/KeePassium (Cmd+Q). Press Enter to continue.");
-        Term::stderr().read_line()?;
+        loop {
+            Term::stderr().read_line()?;
+            if !vault::gui_running()? {
+                break;
+            }
+        }
     }
     eprintln!();
     let password = Zeroizing::new(rpassword::prompt_password("  Database password › ")?);
     ensure!(!password.is_empty(), "Password is empty; nothing was saved");
     eprintln!("\n  {}", style("Saving and verifying…").dim());
+    let started = Instant::now();
     let saved = vault::save(
         config,
         &draft,
         &password,
         &config::state_dir()?.join("backups"),
     )?;
+    let elapsed = started.elapsed().as_secs_f64();
     let retained = vault::trash_sources(&draft);
     eprintln!(
-        "\n  {} {}\n",
+        "\n  {} {} {}\n",
         style("Saved").bold().green(),
-        style("→ _inbox").bold()
+        style("→ _inbox").bold(),
+        style(format!("· {elapsed:.1}s to save and verify")).dim()
     );
     eprintln!("  {} {}", style("Entry").dim(), saved.entry_id);
     eprintln!(

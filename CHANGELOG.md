@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+- Add an optional URL field and show an editable mask while entering protected
+  input.
+- Show the KeePass quit prompt once and report elapsed save and verification
+  time separately from dialogue time.
+- Compare the installed encrypted bytes to the verified stage after atomic
+  replacement, avoiding two redundant database unlocks.
+
 - Rename the two database selectors to `life` for personal credentials and
   `tech` for developer credentials. Existing database paths and access
   catalogs carry forward. Update commands to use the new selector names.

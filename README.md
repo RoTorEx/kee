@@ -10,10 +10,12 @@ kee add --scope life
 
 1. **Name** — a short title.
 2. **Username** — optional; Enter skips it.
-3. **Input** — paste text or drag one or more files, then press Enter.
+3. **URL** — optional; saved to the entry’s standard URL field.
+4. **Input** — paste text or drag one or more files, then press Enter.
 
-Text is hidden and stored in the protected Advanced field `Input`. Bracketed
-multiline paste works. Files, including JSON and `.env`, are always attached
+Text is masked with stars and stored in the protected Advanced field `Input`.
+Backspace removes a character, Ctrl+U clears the input, and bracketed multiline
+paste works. Files, including JSON and `.env`, are always attached
 whole; no file contents are parsed. Dragged shell quoting, spaces and Unicode
 names are supported. Prefix path-like literal text with `text:` to store it as
 text; that prefix is removed.
@@ -118,7 +120,8 @@ To restore: save and quit the KeePass app, preserve the current file, then copy
 the chosen backup over the configured database. Use its original password/key.
 
 Writes use an advisory lock, a source-byte conflict check and an atomic rename
-on the database filesystem. A final read-back precedes Trash. Keep GUI apps
+on the database filesystem. After replacement, kee compares the installed
+encrypted bytes against the verified stage before moving files to Trash. Keep GUI apps
 closed during the operation and coordinate independent sync writers. Trash can
 retain plaintext originals until emptied. This tool does not isolate plaintext
 in memory from a compromised local user account. Temporary files contain only

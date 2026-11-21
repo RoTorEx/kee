@@ -24,6 +24,7 @@ use zeroize::Zeroizing;
 pub struct Draft {
     pub title: String,
     pub username: String,
+    pub url: String,
     pub payload: Payload,
 }
 
@@ -178,6 +179,11 @@ fn delta(snapshot: &Snapshot, draft: &Draft, path: &Path, password: &str) -> Res
             "UserName".into(),
             Value::unprotected(draft.username.clone()),
         );
+        if !draft.url.is_empty() {
+            entry
+                .fields
+                .insert("URL".into(), Value::unprotected(draft.url.clone()));
+        }
         match &draft.payload {
             Payload::Text(text) => {
                 entry
@@ -430,6 +436,10 @@ pub fn verify_added(snapshot: &Snapshot, id: Uuid, draft: &Draft) -> Result<()> 
             == draft.username,
         "Username verification failed"
     );
+    ensure!(
+        field("URL").and_then(Element::get_text).unwrap_or_default() == draft.url,
+        "URL verification failed"
+    );
     match &draft.payload {
         Payload::Text(input) => {
             let v = field("Input").context("Input field missing")?;
@@ -636,8 +646,9 @@ fn save_guarded(
     let after = export(&staged_config, password)?;
     verify_preserved(&before, &after, entry_id)?;
     verify_added(&after, entry_id, draft)?;
+    let verified_stage = fs::read(&stage)?;
     ensure!(
-        header == header_settings(&fs::read(&stage)?)?,
+        header == header_settings(&verified_stage)?,
         "Database encryption settings changed; database was not replaced"
     );
     ensure!(
@@ -669,9 +680,13 @@ fn save_guarded(
     fs::rename(&stage, &database)
         .context("Cannot replace database; the original remains unchanged")?;
     File::open(parent)?.sync_all()?;
-    let final_tree = export(config, password).context("Database saved, but read-back failed. Original files were kept; do not repeat the add blindly")?;
-    verify_added(&final_tree, entry_id, draft)
-        .context("Database saved, but final verification failed. Original files were kept")?;
+    // The installed encrypted bytes must be identical to the logically verified
+    // stage. Comparing ciphertext avoids opening the same database two more times.
+    let installed = fs::read(&database).context("Database saved, but read-back failed. Original files were kept; do not repeat the add blindly")?;
+    ensure!(
+        installed == verified_stage,
+        "Database saved, but final verification failed. Original files were kept"
+    );
     Ok(Saved { entry_id, backup })
 }
 

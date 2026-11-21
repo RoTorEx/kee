@@ -1,8 +1,11 @@
+import fcntl
 import os
 import pty
 import select
 import signal
+import struct
 import tempfile
+import termios
 import time
 import unittest
 from pathlib import Path
@@ -23,22 +26,31 @@ class DialogueTests(unittest.TestCase):
             transcript = bytearray()
             reaped = False
             try:
-                def until(marker):
+                fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+
+                def until(marker, start=0):
                     deadline = time.monotonic() + 8
-                    while marker not in transcript:
+                    while marker not in transcript[start:]:
                         if time.monotonic() > deadline:
                             self.fail("Dialogue did not reach the expected prompt")
                         if select.select([fd], [], [], 0.1)[0]:
                             transcript.extend(os.read(fd, 65536))
 
-                until(b"1/3")
+                until(b"1/4")
                 os.write(fd, b"Synthetic UI check\r")
-                until(b"2/3")
+                until(b"2/4")
                 os.write(fd, b"\r")
-                until(b"Input")
-                time.sleep(0.1)
-                os.write(fd, b"\x1b[200~synthetic-hidden-first\nsynthetic-hidden-second\x1b[201~")
-                time.sleep(0.1)
+                until(b"3/4")
+                os.write(fd, b"\r")
+                until(b"4/4")
+                os.write(fd, b"xyz")
+                until(b"***")
+                start = len(transcript)
+                os.write(fd, b"\x7f")
+                until(b"**", start)
+                payload = b"synthetic-hidden-first\nsynthetic-hidden-second"
+                os.write(fd, b"\x15\x1b[200~" + payload + b"\x1b[201~")
+                until(f"({len(payload)} characters)".encode())
                 os.write(fd, b"\x03")
                 deadline = time.monotonic() + 5
                 while time.monotonic() < deadline:

@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-21
+
+
 - Select the personal (`one`) or developer (`rest`) database explicitly with
   `--scope`. A scoped read checks that its alias catalog belongs to that database.
   Register the database paths with `kee config --scope one` and

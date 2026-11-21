@@ -33,7 +33,7 @@ use zeroize::Zeroizing;
     after_help = "Secrets are entered locally and hidden. Files are attached whole, then moved to Trash after verified save."
 )]
 struct Cli {
-    /// Select the personal (one) or developer (rest) database
+    /// Select the personal (life) or developer (tech) database
     #[arg(long, global = true, value_enum)]
     scope: Option<Scope>,
     #[command(subcommand)]
@@ -229,7 +229,7 @@ fn add(config: &Config) -> Result<()> {
 fn run() -> Result<()> {
     ensure!(cfg!(target_os = "macos"), "kee supports macOS only");
     let Cli { scope, command } = Cli::parse();
-    let required_scope = || scope.context("Choose a database with --scope one or --scope rest");
+    let required_scope = || scope.context("Choose a database with --scope life or --scope tech");
     match command {
         Commands::Read {
             name,
@@ -245,7 +245,7 @@ fn run() -> Result<()> {
                 let config = Config::load(scope)?;
                 let path = match catalog {
                     Some(path) => path,
-                    None => config::state_dir()?.join(scope.catalog_name()),
+                    None => scope.catalog_path()?,
                 };
                 let catalog = read::Catalog::load(&path)?;
                 ensure!(
@@ -259,7 +259,7 @@ fn run() -> Result<()> {
                 (catalog, config)
             } else {
                 let path = catalog
-                    .context("Choose --scope one, --scope rest, or an explicit --catalog")?;
+                    .context("Choose --scope life, --scope tech, or an explicit --catalog")?;
                 let catalog = read::Catalog::load(&path)?;
                 let config = catalog.config();
                 (catalog, config)

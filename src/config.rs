@@ -13,22 +13,37 @@ pub const DEFAULT_CLI: &str = "/Applications/KeePassXC.app/Contents/MacOS/keepas
 
 #[derive(Clone, Copy, ValueEnum)]
 pub enum Scope {
-    One,
-    Rest,
+    Life,
+    Tech,
 }
 
 impl Scope {
     fn label(self) -> &'static str {
         match self {
-            Self::One => "one",
-            Self::Rest => "rest",
+            Self::Life => "life",
+            Self::Tech => "tech",
         }
     }
 
-    pub fn catalog_name(self) -> &'static str {
+    fn previous_label(self) -> &'static str {
         match self {
-            Self::One => "access-one.json",
-            Self::Rest => "access.json",
+            Self::Life => "one",
+            Self::Tech => "rest",
+        }
+    }
+
+    pub fn catalog_path(self) -> Result<PathBuf> {
+        let dir = state_dir()?;
+        match self {
+            Self::Life => {
+                let path = dir.join("access-life.json");
+                let previous = dir.join("access-one.json");
+                if !path.try_exists()? && previous.try_exists()? {
+                    return Ok(previous);
+                }
+                Ok(path)
+            }
+            Self::Tech => Ok(dir.join("access.json")),
         }
     }
 }
@@ -79,7 +94,11 @@ impl Config {
         let document = config_document()?;
         let selected = document
             .get("scopes")
-            .and_then(|scopes| scopes.get(scope.label()))
+            .and_then(|scopes| {
+                scopes
+                    .get(scope.label())
+                    .or_else(|| scopes.get(scope.previous_label()))
+            })
             .with_context(|| {
                 format!("Configure this scope first with kee config --scope {scope} --database /path/to/database.kdbx")
             })?;
@@ -121,6 +140,7 @@ impl Config {
             .as_object_mut()
             .context("Invalid database scopes configuration")?;
         scopes.insert(scope.label().into(), serde_json::to_value(&*self)?);
+        scopes.remove(scope.previous_label());
         let mut file = tempfile::NamedTempFile::new_in(&dir)?;
         serde_json::to_writer_pretty(&mut file, &document)?;
         file.as_file().sync_all()?;

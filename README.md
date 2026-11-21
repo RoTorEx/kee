@@ -5,7 +5,7 @@ credentials to commands. Rust, Apple Silicon macOS, KDBX4, and KeePassXC in
 /Applications. Personal capture and dev reads use independently configured databases.
 
 ```sh
-kee add --scope one
+kee add --scope life
 ```
 
 1. **Name** — a short title.
@@ -29,16 +29,16 @@ cleanup. Esc or Ctrl+C cancels before saving.
 
 ## Read a dev secret
 
-Configure `rest` and a metadata-only access catalog using
+Configure `tech` and a metadata-only access catalog using
 [`examples/access.json`](examples/access.json). The default is
-`~/.toolbelt/kee/access.json` for `rest` and `~/.toolbelt/kee/access-one.json` for
-`one`. An explicit `--catalog /path/to/access.json` is also supported.
+`~/.toolbelt/kee/access.json` for `tech` and `~/.toolbelt/kee/access-life.json` for
+`life`. An explicit `--catalog /path/to/access.json` is also supported.
 When combined with `--scope`, the catalog must point to the selected database.
 
 ```sh
-kee read --scope rest --list
-kee read --scope rest hetzner-personal --terminal -- hcloud server list
-kee read --scope rest ssh-vps --terminal -- /usr/bin/ssh-add -t 15m -
+kee read --scope tech --list
+kee read --scope tech hetzner-personal --terminal -- hcloud server list
+kee read --scope tech ssh-vps --terminal -- /usr/bin/ssh-add -t 15m -
 ```
 
 These examples require your configured aliases and consumer tools. Read works
@@ -67,10 +67,10 @@ Requires Rust 1.89+, Python 3.9+, Git and KeePassXC for building from source:
 make install
 make check
 make install-local
-kee config --scope one --database /path/to/DOT.kdbx
-kee config --scope rest --database /path/to/DEV.kdbx
-kee doctor --scope one
-kee add --scope one
+kee config --scope life --database /path/to/DOT.kdbx
+kee config --scope tech --database /path/to/DEV.kdbx
+kee doctor --scope life
+kee add --scope life
 ```
 
 The executable lives at `~/.toolbelt/kee/bin/kee`, linked from `~/.local/bin/kee`.

@@ -59,13 +59,30 @@ fn scope_selects_the_configured_database_and_rejects_a_cross_vault_catalog() {
         fs::write(path, b"synthetic placeholder").unwrap();
     }
     fs::create_dir_all(&state).unwrap();
-    let legacy = serde_json::json!({"database": developer});
+    let legacy = serde_json::json!({
+        "database": developer,
+        "scopes": {
+            "one": {"database": personal, "cli": cli},
+            "rest": {"database": developer, "cli": cli}
+        }
+    });
     fs::write(state.join("config.json"), legacy.to_string()).unwrap();
+    fs::write(
+        state.join("access-one.json"),
+        serde_json::json!({"version": 1, "database": personal, "secrets": {}}).to_string(),
+    )
+    .unwrap();
+    let upgrade = command()
+        .args(["read", "--scope", "life", "--list"])
+        .output()
+        .unwrap();
+    assert!(upgrade.status.success(), "{:?}", upgrade);
+
     let explicit = command().arg("add").output().unwrap();
     assert!(!explicit.status.success());
-    assert!(String::from_utf8_lossy(&explicit.stderr).contains("--scope one"));
+    assert!(String::from_utf8_lossy(&explicit.stderr).contains("--scope life"));
 
-    for (scope, database) in [("one", &personal), ("rest", &developer)] {
+    for (scope, database) in [("life", &personal), ("tech", &developer)] {
         let result = command()
             .args(["config", "--scope", scope, "--database"])
             .arg(database)
@@ -78,12 +95,14 @@ fn scope_selects_the_configured_database_and_rejects_a_cross_vault_catalog() {
     let saved: serde_json::Value =
         serde_json::from_slice(&fs::read(state.join("config.json")).unwrap()).unwrap();
     assert_eq!(saved["database"], legacy["database"]);
+    assert!(saved["scopes"].get("one").is_none());
+    assert!(saved["scopes"].get("rest").is_none());
     assert_eq!(
-        saved["scopes"]["one"]["database"],
+        saved["scopes"]["life"]["database"],
         personal.canonicalize().unwrap().to_str().unwrap()
     );
     assert_eq!(
-        saved["scopes"]["rest"]["database"],
+        saved["scopes"]["tech"]["database"],
         developer.canonicalize().unwrap().to_str().unwrap()
     );
     let catalog = state.join("access.json");
@@ -100,19 +119,19 @@ fn scope_selects_the_configured_database_and_rejects_a_cross_vault_catalog() {
     )
     .unwrap();
     for args in [
-        ["--scope", "rest", "read", "--list"],
-        ["read", "--list", "--scope", "rest"],
+        ["--scope", "tech", "read", "--list"],
+        ["read", "--list", "--scope", "tech"],
     ] {
         let result = command().args(args).output().unwrap();
         assert!(result.status.success(), "{:?}", result);
         assert!(String::from_utf8_lossy(&result.stdout).contains("demo"));
     }
     let result = command()
-        .args(["read", "--scope", "one", "--list", "--catalog"])
+        .args(["read", "--scope", "life", "--list", "--catalog"])
         .arg(catalog)
         .output()
         .unwrap();
     assert!(!result.status.success());
     assert!(result.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("does not match --scope one"));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("does not match --scope life"));
 }

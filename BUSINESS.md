@@ -9,7 +9,7 @@ verified encrypted entry; read delivers a selected value without printing it.
 
 ## Flow and concepts
 
-Choose `--scope one` for personal capture or `--scope rest` for developer
+Choose `--scope life` for personal capture or `--scope tech` for developer
 credentials. Each label maps to a configured database path. An add asks for a title, optional username and one input. Text becomes protected
 `Input`. Paths always mean whole attachments, including `.env` and JSON. Several
 dragged files belong to one entry. Each add has a new UUID. Root-level `_inbox`

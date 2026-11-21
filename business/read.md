@@ -2,14 +2,14 @@
 
 ## Purpose and identity
 
-`kee read --scope rest NAME -- COMMAND ...` reads a configured dev credential and gives it to
+`kee read --scope tech NAME -- COMMAND ...` reads a configured dev credential and gives it to
 one consumer. A metadata-only catalog maps an alias to an exact KDBX entry path,
 description and protected field/environment name, or a whole attachment for
 stdin delivery. Paths must be unique; neither partial search nor first-match
 selection is allowed. Moving/renaming a record requires updating its mapping.
 
-The default catalog is `~/.toolbelt/kee/access.json` for `rest` and
-`~/.toolbelt/kee/access-one.json` for `one`. The selected scope supplies the
+The default catalog is `~/.toolbelt/kee/access.json` for `tech` and
+`~/.toolbelt/kee/access-life.json` for `life`. The selected scope supplies the
 database, key file and CLI. The catalog must point to that database.
 Standalone `--catalog` uses the database, key file and CLI declared in the
 catalog. `--list` shows aliases and descriptions without opening a database.

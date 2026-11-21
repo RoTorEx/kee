@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Rename the two database selectors to `life` for personal credentials and
+  `tech` for developer credentials. Existing database paths and access
+  catalogs carry forward. Update commands to use the new selector names.
+
 ## [0.2.0] - 2026-11-21
 
 

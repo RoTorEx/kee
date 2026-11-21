@@ -132,11 +132,10 @@ fn clean(value: &str) -> bool {
 }
 
 impl Catalog {
-    pub fn load(path: Option<&Path>) -> Result<Self> {
-        let default = config::state_dir()?.join("access.json");
-        let bytes = fs::read(path.unwrap_or(&default))
-            .context("Create a metadata-only dev catalog, or pass --catalog /absolute/path.json")?;
-        let catalog: Self = serde_json::from_slice(&bytes).context("Invalid dev access catalog")?;
+    pub fn load(path: &Path) -> Result<Self> {
+        let bytes = fs::read(path)
+            .with_context(|| format!("Cannot read access catalog {}", path.display()))?;
+        let catalog: Self = serde_json::from_slice(&bytes).context("Invalid access catalog")?;
         ensure!(catalog.version == 1, "Unsupported dev catalog version");
         ensure!(
             catalog.database.is_absolute() && catalog.cli.is_absolute(),

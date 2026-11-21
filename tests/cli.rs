@@ -42,3 +42,77 @@ fn read_catalog_is_metadata_only_and_cannot_fall_back_to_personal_config() {
     assert!(missing_command.stdout.is_empty());
     assert!(String::from_utf8_lossy(&missing_command.stderr).contains("consumer command"));
 }
+
+#[test]
+fn scope_selects_the_configured_database_and_rejects_a_cross_vault_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    let command = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kee"));
+        command.env("HOME", dir.path()).stdin(Stdio::null());
+        command
+    };
+    let state = dir.path().join(".toolbelt/kee");
+    let personal = dir.path().join("DOT.kdbx");
+    let developer = dir.path().join("DEV.kdbx");
+    let cli = dir.path().join("synthetic-cli");
+    for path in [&personal, &developer, &cli] {
+        fs::write(path, b"synthetic placeholder").unwrap();
+    }
+    fs::create_dir_all(&state).unwrap();
+    let legacy = serde_json::json!({"database": developer});
+    fs::write(state.join("config.json"), legacy.to_string()).unwrap();
+    let explicit = command().arg("add").output().unwrap();
+    assert!(!explicit.status.success());
+    assert!(String::from_utf8_lossy(&explicit.stderr).contains("--scope one"));
+
+    for (scope, database) in [("one", &personal), ("rest", &developer)] {
+        let result = command()
+            .args(["config", "--scope", scope, "--database"])
+            .arg(database)
+            .arg("--cli")
+            .arg(&cli)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{:?}", result);
+    }
+    let saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(state.join("config.json")).unwrap()).unwrap();
+    assert_eq!(saved["database"], legacy["database"]);
+    assert_eq!(
+        saved["scopes"]["one"]["database"],
+        personal.canonicalize().unwrap().to_str().unwrap()
+    );
+    assert_eq!(
+        saved["scopes"]["rest"]["database"],
+        developer.canonicalize().unwrap().to_str().unwrap()
+    );
+    let catalog = state.join("access.json");
+    fs::write(
+        &catalog,
+        serde_json::json!({
+            "version": 1,
+            "database": developer,
+            "secrets": {
+                "demo": {"entry": "mock/demo", "description": "Synthetic alias", "env": "API_TOKEN"}
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    for args in [
+        ["--scope", "rest", "read", "--list"],
+        ["read", "--list", "--scope", "rest"],
+    ] {
+        let result = command().args(args).output().unwrap();
+        assert!(result.status.success(), "{:?}", result);
+        assert!(String::from_utf8_lossy(&result.stdout).contains("demo"));
+    }
+    let result = command()
+        .args(["read", "--scope", "one", "--list", "--catalog"])
+        .arg(catalog)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("does not match --scope one"));
+}

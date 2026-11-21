@@ -24,7 +24,7 @@ fmt:
 	cargo fmt --all
 
 run:
-	cargo run --locked -- add
+	cargo run --locked -- add $(if $(SCOPE),--scope $(SCOPE))
 
 install-local: build
 	python3 tools/delivery.py install

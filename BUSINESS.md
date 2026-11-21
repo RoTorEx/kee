@@ -9,7 +9,8 @@ verified encrypted entry; read delivers a selected value without printing it.
 
 ## Flow and concepts
 
-An add asks for a title, optional username and one input. Text becomes protected
+Choose `--scope one` for personal capture or `--scope rest` for developer
+credentials. Each label maps to a configured database path. An add asks for a title, optional username and one input. Text becomes protected
 `Input`. Paths always mean whole attachments, including `.env` and JSON. Several
 dragged files belong to one entry. Each add has a new UUID. Root-level `_inbox`
 is the capture destination; subsequent organization belongs to the KeePass UI.
@@ -47,7 +48,7 @@ originals. Cleanup failure is reported as a successful save with originals retai
 
 `src/main.rs` owns the dialogue; `input.rs` owns path/text distinction and source
 identity; `vault.rs` owns merge, preservation, backup, commit and Trash;
-`config.rs` owns path-only capture settings; `read.rs` owns the separate dev
+`config.rs` owns path-only database scope settings; `read.rs` owns the separate dev
 catalog, selected-value delivery and native Terminal unlock IPC. `business/read.md`
 defines read authentication and its security boundary. `update.rs` and `tools/`
 own delivery.

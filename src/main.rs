@@ -13,7 +13,7 @@ use crossterm::{
 };
 use dialoguer::{Input, theme::ColorfulTheme};
 use kee::{
-    config::{self, Config},
+    config::{self, Config, Scope},
     input::{self, Payload},
     read,
     vault::{self, Draft},
@@ -33,17 +33,20 @@ use zeroize::Zeroizing;
     after_help = "Secrets are entered locally and hidden. Files are attached whole, then moved to Trash after verified save."
 )]
 struct Cli {
+    /// Select the personal (one) or developer (rest) database
+    #[arg(long, global = true, value_enum)]
+    scope: Option<Scope>,
     #[command(subcommand)]
     command: Commands,
 }
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Deliver one named dev secret to a command, without printing it
+    /// Deliver one named secret to a command, without printing it
     Read {
         #[arg(required_unless_present = "list", conflicts_with = "list")]
         name: Option<String>,
-        /// Metadata-only alias map; defaults to ~/.toolbelt/kee/access.json
+        /// Explicit metadata-only alias map
         #[arg(long)]
         catalog: Option<PathBuf>,
         /// List configured names and descriptions without unlocking a database
@@ -225,7 +228,9 @@ fn add(config: &Config) -> Result<()> {
 
 fn run() -> Result<()> {
     ensure!(cfg!(target_os = "macos"), "kee supports macOS only");
-    match Cli::parse().command {
+    let Cli { scope, command } = Cli::parse();
+    let required_scope = || scope.context("Choose a database with --scope one or --scope rest");
+    match command {
         Commands::Read {
             name,
             catalog,
@@ -236,7 +241,29 @@ fn run() -> Result<()> {
             command,
         } => {
             read::disable_core_dumps()?;
-            let catalog = read::Catalog::load(catalog.as_deref())?;
+            let (catalog, config) = if let Some(scope) = scope {
+                let config = Config::load(scope)?;
+                let path = match catalog {
+                    Some(path) => path,
+                    None => config::state_dir()?.join(scope.catalog_name()),
+                };
+                let catalog = read::Catalog::load(&path)?;
+                ensure!(
+                    catalog.database == config.database
+                        || catalog
+                            .database
+                            .canonicalize()
+                            .is_ok_and(|path| path == config.database),
+                    "Access catalog database does not match --scope {scope}"
+                );
+                (catalog, config)
+            } else {
+                let path = catalog
+                    .context("Choose --scope one, --scope rest, or an explicit --catalog")?;
+                let catalog = read::Catalog::load(&path)?;
+                let config = catalog.config();
+                (catalog, config)
+            };
             if list {
                 ensure!(
                     command.is_empty(),
@@ -253,8 +280,7 @@ fn run() -> Result<()> {
             let binding = catalog
                 .secrets
                 .get(&name)
-                .context("Unknown secret name; use kee read --list")?;
-            let config = catalog.config();
+                .context("Unknown secret name; use --list with the same scope or catalog")?;
             config.validate()?;
             let data = if terminal {
                 read::terminal_value(
@@ -280,22 +306,25 @@ fn run() -> Result<()> {
                 key_file,
                 cli,
             };
-            c.save()?;
+            let scope = required_scope()?;
+            c.save(scope)?;
             eprintln!(
-                "{} Database configured: {}",
+                "{} Scope {} configured: {}",
                 style("✓").green(),
+                scope,
                 c.database.display()
             );
         }
         Commands::Add { database, key_file } => {
             let c = if let Some(database) = database {
+                ensure!(scope.is_none(), "Use either --scope or --database for add");
                 Config {
                     database,
                     key_file,
                     cli: config::DEFAULT_CLI.into(),
                 }
             } else {
-                let mut c = Config::load()?;
+                let mut c = Config::load(required_scope()?)?;
                 if key_file.is_some() {
                     c.key_file = key_file;
                 }
@@ -304,7 +333,7 @@ fn run() -> Result<()> {
             add(&c)?;
         }
         Commands::Doctor => {
-            let c = Config::load()?;
+            let c = Config::load(required_scope()?)?;
             c.validate()?;
             let status = std::process::Command::new(&c.cli)
                 .arg("--version")

@@ -5,7 +5,7 @@ credentials to commands. Rust, Apple Silicon macOS, KDBX4, and KeePassXC in
 /Applications. Personal capture and dev reads use independently configured databases.
 
 ```sh
-kee add
+kee add --scope one
 ```
 
 1. **Name** — a short title.
@@ -29,17 +29,16 @@ cleanup. Esc or Ctrl+C cancels before saving.
 
 ## Read a dev secret
 
-Configure a separate dev KDBX and a metadata-only access catalog using
-[`examples/access.json`](examples/access.json). Store the catalog at
-`~/.toolbelt/kee/access.json` or pass `--catalog /absolute/path/access.json`.
-No access catalog or actual dev database is created automatically. Existing
-`kee config`/`kee add` configuration is unchanged; capture into a dev database
-explicitly with `kee add --database /path/to/developer-secrets.kdbx`.
+Configure `rest` and a metadata-only access catalog using
+[`examples/access.json`](examples/access.json). The default is
+`~/.toolbelt/kee/access.json` for `rest` and `~/.toolbelt/kee/access-one.json` for
+`one`. An explicit `--catalog /path/to/access.json` is also supported.
+When combined with `--scope`, the catalog must point to the selected database.
 
 ```sh
-kee read --list
-kee read hetzner-personal --terminal -- hcloud server list
-kee read ssh-vps --terminal -- /usr/bin/ssh-add -t 15m -
+kee read --scope rest --list
+kee read --scope rest hetzner-personal --terminal -- hcloud server list
+kee read --scope rest ssh-vps --terminal -- /usr/bin/ssh-add -t 15m -
 ```
 
 These examples require your configured aliases and consumer tools. Read works
@@ -60,10 +59,6 @@ The consumer can disclose its value. This is model-output hygiene, not isolation
 from malicious same-user code or per-entry authorization. The trusted helper and
 KeePassXC handle the master in memory. See [the read contract](business/read.md).
 
-Read is currently an **unreleased source feature**. A local `make install-local`
-build includes it; `kee update` restores the latest published release, currently
-0.1.0 without read, until a release is explicitly requested and published.
-
 ## Install and update
 
 Requires Rust 1.89+, Python 3.9+, Git and KeePassXC for building from source:
@@ -72,14 +67,16 @@ Requires Rust 1.89+, Python 3.9+, Git and KeePassXC for building from source:
 make install
 make check
 make install-local
-kee config --database /path/to/database.kdbx
-kee doctor
-kee add
+kee config --scope one --database /path/to/DOT.kdbx
+kee config --scope rest --database /path/to/DEV.kdbx
+kee doctor --scope one
+kee add --scope one
 ```
 
 The executable lives at `~/.toolbelt/kee/bin/kee`, linked from `~/.local/bin/kee`.
 Keep `~/.local/bin` on PATH. `~/.toolbelt/kee/config.json` stores paths only, never
-passwords. Configure an optional `--key-file /path/to/key` and alternate native
+passwords. Set up each scope explicitly, including after upgrading from 0.1.0.
+Use the lowercase flag value before or after the subcommand. Configure an optional `--key-file /path/to/key` and alternate native
 `--cli /path/to/keepassxc-cli` with `kee config`. `kee add --database /path/to/other.kdbx`
 overrides the database for one entry; supply its key file explicitly if needed.
 
@@ -116,7 +113,7 @@ header hash, and the generated CustomData keys `_LAST_MODIFIED` and
 User fields and pairing metadata are checked.
 
 A full encrypted pre-save backup is retained under `~/.toolbelt/kee/backups/`.
-Backups accumulate in 0.1; remove older backups after confirming the current vault.
+Backups accumulate; remove older backups after confirming the current vault.
 To restore: save and quit the KeePass app, preserve the current file, then copy
 the chosen backup over the configured database. Use its original password/key.
 

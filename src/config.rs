@@ -1,8 +1,43 @@
 use anyhow::{Context, Result, ensure};
+use clap::ValueEnum;
+use fs2::FileExt;
 use serde::{Deserialize, Serialize};
-use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
+use serde_json::{Map, Value};
+use std::{
+    fmt, fs, io,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    path::PathBuf,
+};
 
 pub const DEFAULT_CLI: &str = "/Applications/KeePassXC.app/Contents/MacOS/keepassxc-cli";
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Scope {
+    One,
+    Rest,
+}
+
+impl Scope {
+    fn label(self) -> &'static str {
+        match self {
+            Self::One => "one",
+            Self::Rest => "rest",
+        }
+    }
+
+    pub fn catalog_name(self) -> &'static str {
+        match self {
+            Self::One => "access-one.json",
+            Self::Rest => "access.json",
+        }
+    }
+}
+
+impl fmt::Display for Scope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.label())
+    }
+}
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Config {
@@ -31,11 +66,24 @@ pub fn private_dir(path: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
+fn config_document() -> Result<Map<String, Value>> {
+    match fs::read(state_dir()?.join("config.json")) {
+        Ok(raw) => serde_json::from_slice(&raw).context("Invalid kee configuration"),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Map::new()),
+        Err(error) => Err(error).context("Cannot read kee configuration"),
+    }
+}
+
 impl Config {
-    pub fn load() -> Result<Self> {
-        let raw = fs::read(state_dir()?.join("config.json"))
-            .context("Choose a database first: kee config --database /path/to/database.kdbx")?;
-        serde_json::from_slice(&raw).context("Invalid kee configuration")
+    pub fn load(scope: Scope) -> Result<Self> {
+        let document = config_document()?;
+        let selected = document
+            .get("scopes")
+            .and_then(|scopes| scopes.get(scope.label()))
+            .with_context(|| {
+                format!("Configure this scope first with kee config --scope {scope} --database /path/to/database.kdbx")
+            })?;
+        serde_json::from_value(selected.clone()).context("Invalid database scope configuration")
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -50,7 +98,7 @@ impl Config {
         Ok(())
     }
 
-    pub fn save(&mut self) -> Result<()> {
+    pub fn save(&mut self, scope: Scope) -> Result<()> {
         self.validate()?;
         self.database = self.database.canonicalize()?;
         if let Some(path) = &self.key_file {
@@ -59,8 +107,22 @@ impl Config {
         self.cli = self.cli.canonicalize()?;
         let dir = state_dir()?;
         private_dir(&dir)?;
+        let lock = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(dir.join(".config.lock"))?;
+        FileExt::lock_exclusive(&lock)?;
+        let mut document = config_document()?;
+        let scopes = document
+            .entry("scopes")
+            .or_insert_with(|| Value::Object(Map::new()))
+            .as_object_mut()
+            .context("Invalid database scopes configuration")?;
+        scopes.insert(scope.label().into(), serde_json::to_value(&*self)?);
         let mut file = tempfile::NamedTempFile::new_in(&dir)?;
-        serde_json::to_writer_pretty(&mut file, self)?;
+        serde_json::to_writer_pretty(&mut file, &document)?;
         file.as_file().sync_all()?;
         file.persist(dir.join("config.json"))?;
         Ok(())

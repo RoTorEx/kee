@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Select the personal (`one`) or developer (`rest`) database explicitly with
+  `--scope`. A scoped read checks that its alias catalog belongs to that database.
+  Register the database paths with `kee config --scope one` and
+  `kee config --scope rest` when upgrading.
+
 - Add kee read with a separate metadata-only dev catalog, exact unique entry
   lookup, selected environment/stdin delivery and no default secret output.
 - Add a native Terminal unlock helper that keeps master input out of caller

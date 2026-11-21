@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-11-21
+
+
 - Add an optional URL field and show an editable mask while entering protected
   input.
 - Show the KeePass quit prompt once and report elapsed save and verification

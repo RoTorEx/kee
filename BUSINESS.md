@@ -58,6 +58,7 @@ own delivery.
 
 This CLI does not classify or split captured files, scan the machine, rotate
 credentials, cache master passwords or isolate an agent from same-user malware.
-The caller loads ordinary project configuration; read overlays one named value.
+The caller loads ordinary project configuration; read overlays selected variables using stable catalog aliases. UUID bindings
+survive moving or renaming entries within their database.
 It neither migrates the existing personal vault nor creates a real dev vault.
 Whole-file capture stays unchanged during the consolidation in TASK.md.

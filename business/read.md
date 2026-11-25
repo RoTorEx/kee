@@ -2,11 +2,13 @@
 
 ## Purpose and identity
 
-`kee read --scope tech NAME -- COMMAND ...` reads a configured dev credential and gives it to
-one consumer. A metadata-only catalog maps an alias to an exact KDBX entry path,
-description and protected field/environment name, or a whole attachment for
-stdin delivery. Paths must be unique; neither partial search nor first-match
-selection is allowed. Moving/renaming a record requires updating its mapping.
+`kee read --scope tech NAME [NAME ...] -- COMMAND ...` delivers selected dev
+credentials to one consumer. A metadata-only catalog maps each alias to one
+exact KDBX entry locator, a description, and either a field/environment name or
+a whole attachment for stdin. Give projects stable environment variable names.
+Use `--identify` with a unique existing path to print its UUID and then replace
+`entry` with `entry_uuid` in the catalog. UUIDs survive title and folder changes
+in the same database. A replacement entry with a new UUID requires rebinding.
 
 The default catalog is `~/.toolbelt/kee/access.json` for `tech` and
 `~/.toolbelt/kee/access-life.json` for `life`. The selected scope supplies the
@@ -25,26 +27,29 @@ selection map, not a per-entry access-control policy.
 - Default: a hidden prompt in the local controlling terminal. Without a TTY,
   fail and suggest `--terminal`. There is no echoing fallback.
 - `--terminal`: open the same installed kee as a helper in native Terminal. It
-  displays the database, alias, entry and purpose before hidden password input.
-  The helper receives path-only metadata and returns only the selected value
+  displays the database, aliases, locators and purposes before one hidden password prompt.
+  The helper receives path-only metadata and returns only the selected values
   over a private Unix socket, never the master. Unique request identifiers let
   tests select the correct window without touching unrelated tabs.
 - Explicit `--password-stdin`: private-pipe automation. Do not put actual masters
   in shell arguments, environment, plaintext files or agent tool calls. Tests
   use only publicly documented synthetic passwords.
-- The master goes to native KeePassXC over stdin. Captured native errors are
-  replaced by value-free messages. Core dumps are disabled for read/helper.
-  Secret transport/output buffers use zeroization, without claiming complete
-  secure memory erasure or protection from swap/debuggers/privileged malware.
-- Native CLI checks entry uniqueness and reads text fields. Whole binary
-  attachments use native file-export into a private FIFO: KeePassXC 2.8.0
-  attachment-export stdout changes non-UTF-8 bytes. The FIFO carries bytes only
-  in kernel memory, not a regular plaintext file. Binary regression tests include
-  NUL, 0xff, absent attachments and oversize rejection without writer deadlock.
+- UUID and batch reads open KDBX once with the existing Rust KeePass reader
+  and close it before starting the consumer. The selected field is literal and
+  case-sensitive. The reader does not expand KeePass field references. Missing,
+  ambiguous or recycled entries stop delivery. The legacy single-path command
+  retains native KeePassXC behavior. Use UUID for titles containing slashes.
+- Core dumps are disabled for read and helper processes. The CLI zeroizes its
+  plaintext transport buffers. The trusted reader handles unlock factors and
+  database contents in memory.
+- A whole attachment is delivered byte for byte. The legacy path uses a private
+  FIFO because native KeePassXC attachment-export stdout can alter non-UTF-8
+  bytes. The UUID path reads the attachment directly in memory.
 - Ciphertext source digests before and after reading must match. This detects
   ordinary concurrent saves, not an atomic transaction against an adversary.
 - Environment bindings exec the command, preserving ordinary inherited config
-  and overriding only the selected variable. The master sentinel is removed.
+  and overriding only the selected variables. No consumer starts if any selected
+  value fails validation. The master sentinel is removed.
   Other caller variables remain inherited; this is not an environment sanitizer.
 - Attachment bindings write the exact bytes into the consumer's stdin and close
   it. Exit codes are propagated; broken pipes fail. No default stdout/reveal mode
@@ -54,19 +59,41 @@ selection map, not a per-entry access-control policy.
 
 | Value | Meaning / source | Consequence and verification |
 |---|---|---|
-| 1 alias/value per read | User's minimal project/administrative scenario | No bulk plaintext export; selected-env/stdin integration tests |
+| 1–8 aliases per read | Text values in one consumer environment | Distinct aliases and destination variables, one attachment by itself |
 | 300 seconds default, 1–900 configurable | Native prompt wait budget, not credential TTL | Expired/failed unlock starts no consumer; timeout is bounded |
 | 65536 bytes | Selected value ceiling; ample for a token/private key | Reject empty or oversized value; binary tests |
+| 131072 bytes | Combined selected values | Fail before spawning the consumer |
 | 1048576 bytes | IPC frame allocation ceiling, accounting for JSON byte arrays | Oversized frame rejected before allocation |
 
 No master cache, background unlock service or persistent mounted vault is used.
 The helper exits after delivery. A running consumer retains its token; closing
 Terminal or expiry of the prompt budget does not revoke an issued token.
 
+## Local lookup benchmark
+
+Apple Silicon Mac, release build, warm filesystem cache and a 1.8 KiB synthetic
+KDBX4 vault generated by PyKeePass. It uses Argon2d with 64 MiB, 14 iterations
+and two lanes. Each case has 15 timed repetitions after one warm-up. Timing
+includes process launch, the unlock over private stdin and execution of
+`/usr/bin/true`. It excludes human entry, native Terminal startup and API work.
+
+| Selection | Median | Range |
+|---|---:|---:|
+| One legacy path | 535 ms | 513–716 ms |
+| One UUID | 305 ms | 285–370 ms |
+| Two separate legacy path calls | 1060 ms | 1022–1256 ms |
+| Two UUIDs in one call | 303 ms | 291–395 ms |
+
+The batch took about 29% of the time of two separate legacy calls. Peak summed
+process-tree RSS, sampled in three additional runs, was 71 MiB for the two-UUID
+batch and 90–91 MiB for a single legacy path. Larger KDBX files and different
+KDF settings change these measurements. In particular, the reader still pays
+the database's KDF cost once per launch.
+
 ## Trust and threat boundary
 
 Password entry occurs in trusted software, not outside all software. The helper
-and native CLI necessarily handle the master in memory. Code and binaries
+and trusted reader necessarily handle the master in memory. Code and binaries
 writable by the agent/user can be replaced. Absolute native paths and a private
 socket do not prevent malicious same-UID access; no OS sandbox, ACL boundary,
 signed-helper verification or per-entry authorization is established here.

@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Bind read aliases to entry UUIDs that survive moving or renaming entries.
+  Use `kee read NAME --identify` to discover the UUID for a path binding.
+- Deliver up to eight selected environment values to one command with one
+  unlock. Start the command only after all selections resolve and validate.
+
 ## [0.2.1] - 2026-11-21
 
 

@@ -135,3 +135,108 @@ fn scope_selects_the_configured_database_and_rejects_a_cross_vault_catalog() {
     assert!(result.stdout.is_empty());
     assert!(String::from_utf8_lossy(&result.stderr).contains("does not match --scope life"));
 }
+
+#[test]
+fn read_batch_starts_one_consumer_only_after_all_values_resolve() {
+    use keepass::{Database, DatabaseKey, config::KdfConfig};
+    use std::io::Write;
+
+    const MASTER: &str = "synthetic-batch-master";
+    let dir = tempfile::tempdir().unwrap();
+    let catalog = dir.path().join("access.json");
+    let vault = dir.path().join("synthetic.kdbx");
+    let mut db = Database::new();
+    db.config.kdf_config = KdfConfig::Aes { rounds: 10_000 };
+    let uuid = {
+        let mut root = db.root_mut();
+        let mut first = root.add_entry();
+        first.set_unprotected("Title", "Readable title");
+        first.set_protected("API Token", "synthetic-first");
+        let uuid = first.id().uuid().to_string();
+        let mut second = root.add_entry();
+        second.set_unprotected("Title", "Second");
+        second.set_protected("Input", "synthetic-second");
+        uuid
+    };
+    db.save(
+        &mut fs::File::create(&vault).unwrap(),
+        DatabaseKey::new().with_password(MASTER),
+    )
+    .unwrap();
+    let source = fs::read(&vault).unwrap();
+    fs::write(
+        &catalog,
+        serde_json::json!({
+            "version": 1, "database": vault,
+            "secrets": {
+                "first": {"entry_uuid": uuid, "field": "API Token", "env": "TOKEN_FIRST", "description": "First"},
+                "second": {"entry": "Second", "env": "TOKEN_SECOND", "description": "Second"},
+                "missing": {"entry": "Missing", "env": "TOKEN_MISSING", "description": "Missing"},
+                "conflict": {"entry": "Second", "env": "TOKEN_FIRST", "description": "Conflict"},
+                "binary": {"entry": "Second", "attachment": "demo", "description": "Attachment"}
+            }
+        }).to_string(),
+    ).unwrap();
+    let run = |args: &[&str], input: &[u8]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_kee"))
+            .args(["read", "--catalog"])
+            .arg(&catalog)
+            .args(["--password-stdin"])
+            .args(args)
+            .env("TOKEN_FIRST", "old-value")
+            .env("UNRELATED_CONFIG", "retained")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let input = format!("{MASTER}\nleftover\n");
+    let read = run(
+        &[
+            "first",
+            "second",
+            "--",
+            "/bin/sh",
+            "-c",
+            r#"read -r line && [ "$line" = leftover ] && [ "$TOKEN_FIRST" = synthetic-first ] && [ "$TOKEN_SECOND" = synthetic-second ] && [ "$UNRELATED_CONFIG" = retained ] || exit 17; echo consumer-started; exit 23"#,
+        ],
+        input.as_bytes(),
+    );
+    assert_eq!(read.status.code(), Some(23), "{:?}", read);
+    assert_eq!(read.stdout, b"consumer-started\n");
+    assert!(read.stderr.is_empty());
+
+    for (alias, message) in [
+        ("missing", "Cannot resolve alias missing"),
+        ("first", "appears more than once"),
+        ("conflict", "distinct environment variables"),
+        ("binary", "delivered alone"),
+    ] {
+        let input = if alias == "missing" {
+            input.as_bytes()
+        } else {
+            b""
+        };
+        let rejected = run(&["first", alias, "--", "/bin/echo", "unexpected"], input);
+        assert!(!rejected.status.success());
+        assert!(rejected.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr).contains(message),
+            "{:?}",
+            rejected
+        );
+    }
+    let unknown = run(&["synthetic-unmapped-value", "--", "/usr/bin/true"], b"");
+    assert!(!unknown.status.success());
+    assert!(unknown.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&unknown.stderr).contains("synthetic-unmapped-value"));
+
+    let identified = run(&["--identify", "second"], input.as_bytes());
+    assert!(identified.status.success(), "{:?}", identified);
+    assert!(uuid::Uuid::parse_str(std::str::from_utf8(&identified.stdout).unwrap().trim()).is_ok());
+    assert!(identified.stderr.is_empty());
+    assert_eq!(fs::read(&vault).unwrap(), source);
+}

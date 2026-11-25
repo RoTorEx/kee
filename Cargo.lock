@@ -708,6 +708,7 @@ dependencies = [
  "fs2",
  "keepass",
  "libc",
+ "quick-xml",
  "rpassword",
  "serde",
  "serde_json",

@@ -3,6 +3,12 @@
   "database": "/absolute/path/to/developer-secrets.kdbx",
   "cli": "/Applications/KeePassXC.app/Contents/MacOS/keepassxc-cli",
   "secrets": {
+    "openrouter-local": {
+      "entry_uuid": "12345678-1234-4234-8234-123456789abc",
+      "field": "API Token",
+      "env": "OPENROUTER_API_KEY",
+      "description": "Local OpenRouter chat"
+    },
     "cloudflare-example-dns": {
       "entry": "infra/cloudflare/example-com/dns",
       "field": "Input",

@@ -43,16 +43,19 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Deliver one named secret to a command, without printing it
+    /// Deliver named secrets to one command, without printing values
     Read {
-        #[arg(required_unless_present = "list", conflicts_with = "list")]
-        name: Option<String>,
+        #[arg(value_name = "NAME", num_args = 1..=8, required_unless_present = "list", conflicts_with = "list")]
+        names: Vec<String>,
         /// Explicit metadata-only alias map
         #[arg(long)]
         catalog: Option<PathBuf>,
         /// List configured names and descriptions without unlocking a database
         #[arg(long)]
         list: bool,
+        /// Print only the selected entry UUID for a stable catalog binding
+        #[arg(long, conflicts_with = "list")]
+        identify: bool,
         /// Request the password in a separate native Terminal window
         #[arg(long, conflicts_with = "password_stdin")]
         terminal: bool,
@@ -277,9 +280,10 @@ fn run() -> Result<()> {
     let required_scope = || scope.context("Choose a database with --scope life or --scope tech");
     match command {
         Commands::Read {
-            name,
+            names,
             catalog,
             list,
+            identify,
             terminal,
             password_stdin,
             timeout_seconds,
@@ -317,28 +321,46 @@ fn run() -> Result<()> {
                 catalog.list();
                 return Ok(());
             }
-            ensure!(
-                !command.is_empty(),
-                "A consumer command is required after --; kee read never prints secrets"
-            );
-            let name = name.context("Choose a configured secret name")?;
-            let binding = catalog
-                .secrets
-                .get(&name)
-                .context("Unknown secret name; use --list with the same scope or catalog")?;
+            if identify {
+                ensure!(
+                    command.is_empty(),
+                    "--identify does not accept a consumer command"
+                );
+            } else {
+                ensure!(
+                    !command.is_empty(),
+                    "A consumer command is required after --; kee read never prints secrets"
+                );
+            }
+            let selection = names
+                .into_iter()
+                .map(|name| {
+                    let binding = catalog.secrets.get(&name).context(
+                        "Unknown secret name; use --list with the same scope or catalog",
+                    )?;
+                    Ok((name, binding.clone()))
+                })
+                .collect::<Result<read::Selection>>()?;
+            read::validate_selection(&selection, identify)?;
             config.validate()?;
             let data = if terminal {
-                read::terminal_value(
+                read::terminal_values(
                     config,
-                    binding.clone(),
-                    name,
+                    selection.clone(),
+                    identify,
                     Duration::from_secs(timeout_seconds),
                 )?
             } else {
                 let password = read::prompt(password_stdin)?;
-                read::value(&config, binding, &password)?
+                read::selected_values(&config, &selection, identify, &password)?
             };
-            std::process::exit(read::execute(binding, data, &command)?);
+            if identify {
+                let id = uuid::Uuid::parse_str(std::str::from_utf8(&data[0])?)
+                    .context("Unexpected entry identifier")?;
+                println!("{id}");
+            } else {
+                std::process::exit(read::execute(&selection, data, &command)?);
+            }
         }
         Commands::ReadUnlock { socket } => read::unlock_helper(&socket)?,
         Commands::Config {

@@ -40,6 +40,7 @@ fn fixture(path: &Path, duplicate: bool) -> Config {
 fn binding() -> Binding {
     Binding {
         entry: "dev/service".into(),
+        entry_uuid: None,
         field: "Input".into(),
         env: Some("API_TOKEN".into()),
         description: "Synthetic test".into(),
@@ -82,4 +83,148 @@ fn native_read_refuses_duplicate_missing_field_and_wrong_master() {
     assert!(read::value(&config, &attachment, PASSWORD).is_err());
     attachment.attachment = Some("oversized.bin".into());
     assert!(read::value(&config, &attachment, PASSWORD).is_err());
+}
+
+#[test]
+fn uuid_follows_rename_and_move_and_rejects_recycled_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = fixture(&dir.path().join("read.kdbx"), false);
+    let identify = vec![("demo".into(), binding())];
+    let uuid = read::selected_values(&config, &identify, true, PASSWORD).unwrap();
+    let mut stable = binding();
+    stable.entry.clear();
+    stable.entry_uuid = Some(String::from_utf8(uuid[0].to_vec()).unwrap());
+    let mut db = Database::open(
+        &mut File::open(&config.database).unwrap(),
+        DatabaseKey::new().with_password(PASSWORD),
+    )
+    .unwrap();
+    let id = db.iter_all_entries().next().unwrap().id();
+    let destination = db.root_mut().add_group().id();
+    {
+        let mut entry = db.entry_mut(id).unwrap();
+        entry.set_unprotected("Title", "Moved / ℹ");
+        entry.move_to(destination).unwrap();
+        entry.set_protected("API Token", "synthetic-α\n");
+        entry.set_protected("Empty", "");
+        entry.set_protected("Nul", "synthetic\0value");
+        entry.set_protected("Large", "a".repeat(65_537));
+        entry.set_protected("Max", "a".repeat(65_536));
+    }
+    let save = |db: &Database| {
+        db.save(
+            &mut File::create(&config.database).unwrap(),
+            DatabaseKey::new().with_password(PASSWORD),
+        )
+        .unwrap();
+    };
+    save(&db);
+    stable.field = "API Token".into();
+    let resolve = |item: Binding, password: &str| {
+        read::selected_values(&config, &vec![("demo".into(), item)], false, password)
+    };
+    assert_eq!(
+        &*resolve(stable.clone(), PASSWORD).unwrap()[0],
+        "synthetic-α\n".as_bytes()
+    );
+    assert!(resolve(stable.clone(), "wrong").is_err());
+    assert!(read::selected_values(&config, &identify, true, PASSWORD).is_err());
+
+    for field in ["api token", "Empty", "Nul", "Large"] {
+        let mut invalid = stable.clone();
+        invalid.field = field.into();
+        assert!(resolve(invalid, PASSWORD).is_err(), "{field}");
+    }
+    let mut max = stable.clone();
+    max.field = "Max".into();
+    let batch = (0..3)
+        .map(|i| {
+            let mut item = max.clone();
+            item.env = Some(format!("TOKEN_{i}"));
+            (format!("alias-{i}"), item)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        read::selected_values(&config, &batch[..2].to_vec(), false, PASSWORD)
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(read::selected_values(&config, &batch, false, PASSWORD).is_err());
+
+    let mut attachment = stable.clone();
+    attachment.env = None;
+    attachment.attachment = Some("whole.bin".into());
+    assert_eq!(
+        &*resolve(attachment.clone(), PASSWORD).unwrap()[0],
+        &[0, 1, 2, 255]
+    );
+    attachment.attachment = Some("oversized.bin".into());
+    assert!(resolve(attachment, PASSWORD).is_err());
+
+    db.meta.recyclebin_uuid = Some(destination.uuid());
+    save(&db);
+    assert!(resolve(stable, PASSWORD).is_err());
+}
+
+#[test]
+fn batch_requires_both_database_unlock_factors() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = fixture(&dir.path().join("read.kdbx"), false);
+    let path = dir.path().join("synthetic.key");
+    fs::write(&path, b"synthetic second factor").unwrap();
+    let db = Database::open(
+        &mut File::open(&config.database).unwrap(),
+        DatabaseKey::new().with_password(PASSWORD),
+    )
+    .unwrap();
+    let key = DatabaseKey::new()
+        .with_password(PASSWORD)
+        .with_keyfile(&mut File::open(&path).unwrap())
+        .unwrap();
+    db.save(&mut File::create(&config.database).unwrap(), key)
+        .unwrap();
+    let mut another = binding();
+    another.env = Some("ANOTHER_TOKEN".into());
+    let selected = vec![("one".into(), binding()), ("two".into(), another)];
+    assert!(read::selected_values(&config, &selected, false, PASSWORD).is_err());
+    config.key_file = Some(path.clone());
+    assert!(read::selected_values(&config, &selected, false, "wrong").is_err());
+    assert_eq!(
+        read::selected_values(&config, &selected, false, PASSWORD)
+            .unwrap()
+            .len(),
+        2
+    );
+    fs::write(&path, b"wrong synthetic factor").unwrap();
+    assert!(read::selected_values(&config, &selected, false, PASSWORD).is_err());
+}
+
+// Made with PyKeePass 4.x: its AutoType element separates standard String
+// fields from the protected custom String. Native KeePassXC reads this layout.
+#[test]
+fn reads_interleaved_fields_from_an_independent_kdbx_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("interleaved.kdbx");
+    fs::write(&database, include_bytes!("../fixtures/interleaved.kdbx")).unwrap();
+    let config = Config {
+        database,
+        key_file: None,
+        cli: DEFAULT_CLI.into(),
+    };
+    let mut item = binding();
+    item.entry = "dev/Interleaved fixture".into();
+    item.field = "API Token".into();
+    let identified = read::selected_values(
+        &config,
+        &vec![("demo".into(), item.clone())],
+        true,
+        PASSWORD,
+    )
+    .unwrap();
+    item.entry.clear();
+    item.entry_uuid = Some(String::from_utf8(identified[0].to_vec()).unwrap());
+    let selected =
+        read::selected_values(&config, &vec![("demo".into(), item)], false, PASSWORD).unwrap();
+    assert_eq!(&*selected[0], b"synthetic-interleaved");
 }

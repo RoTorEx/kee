@@ -5,13 +5,18 @@ use crate::{
     vault,
 };
 use anyhow::{Context, Result, bail, ensure};
+use keepass::{
+    Database, DatabaseKey,
+    db::{EntryId, EntryRef},
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::{CString, OsString},
-    fs,
+    fs::{self, File},
     io::{self, IsTerminal, Read, Write},
+    os::fd::AsFd,
     os::unix::{
         ffi::OsStrExt,
         fs::{OpenOptionsExt, PermissionsExt},
@@ -23,15 +28,23 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
 const MAX_FRAME: usize = 1_048_576;
 const MAX_VALUE: usize = 65_536;
+const MAX_TOTAL: usize = 128 * 1024;
+const MAX_BINDINGS: usize = 8;
+type Values = Vec<Zeroizing<Vec<u8>>>;
+pub type Selection = Vec<(String, Binding)>;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
+    #[serde(default)]
     pub entry: String,
+    #[serde(default)]
+    pub entry_uuid: Option<String>,
     #[serde(default = "default_field")]
     pub field: String,
     pub description: String,
@@ -146,15 +159,24 @@ impl Catalog {
         }
         for (name, item) in &catalog.secrets {
             ensure!(
-                clean(name) && clean(&item.entry) && clean(&item.field) && clean(&item.description),
+                clean(name) && clean(&item.field) && clean(&item.description),
                 "Catalog metadata must be nonempty and contain no control characters"
             );
-            ensure!(
-                !item.entry.starts_with('/')
-                    && !item.entry.ends_with('/')
-                    && !item.entry.contains("//"),
-                "Use an exact relative entry path"
-            );
+            if let Some(id) = &item.entry_uuid {
+                ensure!(
+                    item.entry.is_empty(),
+                    "Choose an entry path or UUID, not both"
+                );
+                parse_id(id)?;
+            } else {
+                ensure!(
+                    clean(&item.entry)
+                        && !item.entry.starts_with('/')
+                        && !item.entry.ends_with('/')
+                        && !item.entry.contains("//"),
+                    "Use an exact relative entry path or an entry UUID"
+                );
+            }
             if let Some(env) = &item.env {
                 ensure!(
                     !env.is_empty()
@@ -185,9 +207,171 @@ impl Catalog {
 
     pub fn list(&self) {
         for (name, item) in &self.secrets {
-            println!("{name}\t{}\t{}", item.entry, item.description);
+            println!("{name}\t{}\t{}", item.locator(), item.description);
         }
     }
+}
+
+impl Binding {
+    fn locator(&self) -> &str {
+        self.entry_uuid.as_deref().unwrap_or(&self.entry)
+    }
+}
+
+fn parse_id(id: &str) -> Result<EntryId> {
+    let uuid = Uuid::parse_str(id).map_err(|_| anyhow::anyhow!("Invalid entry UUID"))?;
+    ensure!(!uuid.is_nil(), "Invalid entry UUID");
+    Ok(EntryId::from_uuid(uuid))
+}
+
+pub fn validate_selection(selection: &Selection, identify: bool) -> Result<()> {
+    ensure!(
+        (1..=MAX_BINDINGS).contains(&selection.len()),
+        "Select one to eight aliases"
+    );
+    if identify {
+        ensure!(selection.len() == 1, "Identify one alias at a time");
+        return Ok(());
+    }
+    let mut names = BTreeSet::new();
+    let mut envs = BTreeSet::new();
+    for (name, binding) in selection {
+        ensure!(
+            names.insert(name),
+            "A selected alias appears more than once"
+        );
+        if let Some(env) = &binding.env {
+            ensure!(
+                envs.insert(env),
+                "Selected aliases must use distinct environment variables"
+            );
+        } else {
+            ensure!(
+                selection.len() == 1,
+                "An attachment must be delivered alone to stdin"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn matches_path(database: &Database, entry: &EntryRef<'_>, path: &str) -> bool {
+    let mut parts = path.rsplit('/');
+    if entry.get_title() != parts.next() {
+        return false;
+    }
+    let mut group_id = entry.parent().id();
+    while group_id != database.root().id() {
+        let Some(group) = database.group(group_id) else {
+            return false;
+        };
+        if parts.next() != Some(group.name.as_str()) {
+            return false;
+        }
+        let Some(parent) = group.parent() else {
+            return false;
+        };
+        group_id = parent.id();
+    }
+    parts.next().is_none()
+}
+
+fn resolve<'a>(database: &'a Database, binding: &Binding) -> Result<EntryRef<'a>> {
+    let entry = if let Some(uuid) = &binding.entry_uuid {
+        database
+            .entry(parse_id(uuid)?)
+            .context("Entry UUID is missing")?
+    } else {
+        let mut candidates = database
+            .iter_all_entries()
+            .filter(|entry| matches_path(database, entry, &binding.entry));
+        let found = candidates.next().context("Entry path is missing")?;
+        ensure!(candidates.next().is_none(), "Entry path is ambiguous");
+        found
+    };
+    if let Some(recycle) = database.recycle_bin() {
+        let mut group_id = Some(entry.parent().id());
+        while let Some(parent) = group_id.and_then(|id| database.group(id)) {
+            ensure!(parent.id() != recycle.id(), "Entry is in the recycle bin");
+            group_id = parent.parent().map(|group| group.id());
+        }
+    }
+    Ok(entry)
+}
+
+fn validate_value(binding: &Binding, value: &[u8]) -> Result<()> {
+    ensure!(
+        !value.is_empty() && value.len() <= MAX_VALUE,
+        "Selected value is empty or too large"
+    );
+    if binding.env.is_some() {
+        ensure!(
+            !value.contains(&0),
+            "Environment values cannot contain NUL bytes"
+        );
+        std::str::from_utf8(value).context("Environment value is not UTF-8")?;
+    }
+    Ok(())
+}
+
+pub fn selected_values(
+    config: &Config,
+    selection: &Selection,
+    identify: bool,
+    password: &str,
+) -> Result<Values> {
+    validate_selection(selection, identify)?;
+    if !identify && selection.len() == 1 && selection[0].1.entry_uuid.is_none() {
+        return Ok(vec![value(config, &selection[0].1, password)?]);
+    }
+    config.validate()?;
+    let bytes = fs::read(&config.database)?;
+    let before = Sha256::digest(&bytes);
+    let mut key = DatabaseKey::new().with_password(password);
+    if let Some(path) = &config.key_file {
+        key = key
+            .with_keyfile(&mut File::open(path)?)
+            .map_err(|_| anyhow::anyhow!("Cannot read key file"))?;
+    }
+    let database = Database::open(&mut bytes.as_slice(), key)
+        .map_err(|_| anyhow::anyhow!("Cannot open database with the supplied unlock factors"))?;
+    drop(bytes);
+    let mut total = 0;
+    let mut values = Vec::with_capacity(selection.len());
+    for (alias, binding) in selection {
+        let entry =
+            resolve(&database, binding).with_context(|| format!("Cannot resolve alias {alias}"))?;
+        if identify {
+            values.push(Zeroizing::new(entry.id().uuid().to_string().into_bytes()));
+            continue;
+        }
+        let data = if let Some(name) = &binding.attachment {
+            let binary = entry
+                .attachment_by_name(name)
+                .context("Selected attachment is missing")?;
+            let bytes = binary.data.as_slice();
+            validate_value(binding, bytes)?;
+            Zeroizing::new(bytes.to_vec())
+        } else {
+            let text = entry
+                .get(&binding.field)
+                .context("Selected field is missing")?;
+            validate_value(binding, text.as_bytes())?;
+            Zeroizing::new(text.as_bytes().to_vec())
+        };
+        total += data.len();
+        ensure!(
+            total <= MAX_TOTAL,
+            "Selected values exceed the combined size limit"
+        );
+        values.push(data);
+    }
+    drop(database);
+    ensure!(
+        before == Sha256::digest(fs::read(&config.database)?),
+        "Database changed during lookup; retry"
+    );
+    Ok(values)
 }
 
 pub fn disable_core_dumps() -> Result<()> {
@@ -206,11 +390,13 @@ pub fn disable_core_dumps() -> Result<()> {
 pub fn prompt(stdin_password: bool) -> Result<Zeroizing<String>> {
     let password = if stdin_password {
         let mut bytes = Zeroizing::new(Vec::new());
-        // Read one line without buffering additional consumer input.
+        // Read from the descriptor directly. Rust's Stdin buffers even one-byte
+        // reads and would otherwise swallow input meant for the consumer after exec.
+        let mut input = File::from(io::stdin().as_fd().try_clone_to_owned()?);
         loop {
             let mut byte = [0u8];
             ensure!(
-                io::stdin().read(&mut byte)? == 1,
+                input.read(&mut byte)? == 1,
                 "Password input ended before a newline"
             );
             if byte[0] == b'\n' {
@@ -220,8 +406,9 @@ pub fn prompt(stdin_password: bool) -> Result<Zeroizing<String>> {
             bytes.push(byte[0]);
         }
         Zeroizing::new(
-            String::from_utf8(std::mem::take(&mut *bytes))
-                .map_err(|_| anyhow::anyhow!("Password must be UTF-8"))?,
+            std::str::from_utf8(&bytes)
+                .context("Password must be UTF-8")?
+                .to_owned(),
         )
     } else {
         ensure!(
@@ -286,17 +473,7 @@ pub fn value(config: &Config, binding: &Binding, password: &str) -> Result<Zeroi
         before == Sha256::digest(fs::read(&config.database)?),
         "Database changed during lookup; retry"
     );
-    ensure!(
-        !data.is_empty() && data.len() <= MAX_VALUE,
-        "Selected value is empty or too large"
-    );
-    if binding.env.is_some() {
-        ensure!(
-            !data.contains(&0),
-            "Environment values cannot contain NUL bytes"
-        );
-        std::str::from_utf8(&data).context("Environment value is not UTF-8")?;
-    }
+    validate_value(binding, &data)?;
     // Shrink oversized spare capacity left by the native stdout reader.
     data.shrink_to_fit();
     Ok(data)
@@ -305,19 +482,19 @@ pub fn value(config: &Config, binding: &Binding, password: &str) -> Result<Zeroi
 #[derive(Serialize, Deserialize)]
 struct Request {
     config: Config,
-    binding: Binding,
-    alias: String,
+    selection: Selection,
+    identify: bool,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Reply {
     ok: bool,
-    value: Vec<u8>,
+    values: Vec<Vec<u8>>,
 }
 
 impl Drop for Reply {
     fn drop(&mut self) {
-        self.value.zeroize();
+        self.values.zeroize();
     }
 }
 
@@ -349,12 +526,13 @@ fn quote(path: &Path) -> Result<String> {
     Ok(format!("'{}'", text.replace('\'', "'\\''")))
 }
 
-pub fn terminal_value(
+pub fn terminal_values(
     config: Config,
-    binding: Binding,
-    alias: String,
+    selection: Selection,
+    identify: bool,
     timeout: Duration,
-) -> Result<Zeroizing<Vec<u8>>> {
+) -> Result<Values> {
+    let count = selection.len();
     // A short path avoids the macOS Unix socket path-length limit. The private
     // directory is metadata-only; no password or selected value is stored in it.
     let dir = tempfile::Builder::new()
@@ -415,8 +593,8 @@ pub fn terminal_value(
         &mut stream,
         &Request {
             config,
-            binding,
-            alias,
+            selection,
+            identify,
         },
     )?;
     let mut reply: Reply = receive(&mut stream)?;
@@ -425,10 +603,18 @@ pub fn terminal_value(
         "Unlock failed or was cancelled; no command started"
     );
     ensure!(
-        !reply.value.is_empty() && reply.value.len() <= MAX_VALUE,
+        reply.values.len() == count
+            && reply
+                .values
+                .iter()
+                .all(|value| !value.is_empty() && value.len() <= MAX_VALUE)
+            && reply.values.iter().map(Vec::len).sum::<usize>() <= MAX_TOTAL,
         "Invalid private secret payload"
     );
-    Ok(Zeroizing::new(std::mem::take(&mut reply.value)))
+    Ok(std::mem::take(&mut reply.values)
+        .into_iter()
+        .map(Zeroizing::new)
+        .collect())
 }
 
 pub fn unlock_helper(socket: &Path) -> Result<()> {
@@ -445,23 +631,44 @@ pub fn unlock_helper(socket: &Path) -> Result<()> {
             .unwrap_or_default()
             .to_string_lossy()
     );
+    let heading = if request.identify {
+        "identify entry"
+    } else if request.selection.len() == 1 {
+        "unlock one dev secret"
+    } else {
+        "unlock selected secrets"
+    };
     eprintln!(
-        "\nkee · unlock one dev secret\nDatabase: {}\nAlias: {}\nEntry: {}\nPurpose: {}\n",
-        request.config.database.display(),
-        request.alias,
-        request.binding.entry,
-        request.binding.description
+        "\nkee · {heading}\nDatabase: {}",
+        request.config.database.display()
     );
-    let result =
-        prompt(false).and_then(|password| value(&request.config, &request.binding, &password));
+    for (alias, binding) in &request.selection {
+        eprintln!(
+            "Alias: {alias}\nEntry: {}\nPurpose: {}",
+            binding.locator(),
+            binding.description
+        );
+    }
+    eprintln!();
+    let result = prompt(false).and_then(|password| {
+        selected_values(
+            &request.config,
+            &request.selection,
+            request.identify,
+            &password,
+        )
+    });
     match result {
-        Ok(mut data) => {
+        Ok(data) => {
             let reply = Reply {
                 ok: true,
-                value: std::mem::take(&mut *data),
+                values: data
+                    .into_iter()
+                    .map(|mut value| std::mem::take(&mut *value))
+                    .collect(),
             };
             send(&mut stream, &reply)?;
-            eprintln!("Done. Selected value delivered privately; this window can be closed.");
+            eprintln!("Done. Private delivery complete. You can close this window.");
         }
         Err(error) => {
             // All reader errors above are value-free; native stdout/stderr is
@@ -471,7 +678,7 @@ pub fn unlock_helper(socket: &Path) -> Result<()> {
                 &mut stream,
                 &Reply {
                     ok: false,
-                    value: Vec::new(),
+                    values: Vec::new(),
                 },
             )?;
             bail!("Unlock failed or cancelled; no value delivered");
@@ -480,27 +687,25 @@ pub fn unlock_helper(socket: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn execute(
-    binding: &Binding,
-    mut data: Zeroizing<Vec<u8>>,
-    command: &[OsString],
-) -> Result<i32> {
+pub fn execute(selection: &Selection, mut data: Values, command: &[OsString]) -> Result<i32> {
     ensure!(
         !command.is_empty(),
         "A consumer command is required after --; secrets are never printed by kee read"
     );
     let mut child = Command::new(&command[0]);
     child.args(&command[1..]).env_remove("MASTER_PASSWORD");
-    if let Some(env) = &binding.env {
-        let text = Zeroizing::new(
-            String::from_utf8(std::mem::take(&mut *data))
-                .map_err(|_| anyhow::anyhow!("Invalid environment value"))?,
-        );
-        ensure!(
-            !text.contains('\0'),
-            "Environment values cannot contain NUL bytes"
-        );
-        child.env(env, &*text);
+    validate_selection(selection, false)?;
+    ensure!(
+        data.len() == selection.len(),
+        "Unexpected number of selected values"
+    );
+    for ((_, binding), value) in selection.iter().zip(&data) {
+        validate_value(binding, value)?;
+        if let Some(env) = &binding.env {
+            child.env(env, std::str::from_utf8(value)?);
+        }
+    }
+    if selection[0].1.env.is_some() {
         let error = child.exec();
         return Err(error).context("Cannot start consumer command");
     }
@@ -508,6 +713,7 @@ pub fn execute(
         .stdin(Stdio::piped())
         .spawn()
         .context("Cannot start stdin consumer")?;
+    let mut data = data.pop().context("Missing attachment data")?;
     let written = process
         .stdin
         .take()
@@ -534,14 +740,14 @@ mod tests {
                 &mut sender,
                 &Reply {
                     ok: true,
-                    value: vec![0, 10, 255],
+                    values: vec![vec![0, 10, 255]],
                 },
             )
             .unwrap()
         });
         let reply: Reply = receive(&mut receiver).unwrap();
         assert!(reply.ok);
-        assert_eq!(reply.value, [0, 10, 255]);
+        assert_eq!(reply.values, [vec![0, 10, 255]]);
         thread.join().unwrap();
         let (mut sender, mut receiver) = UnixStream::pair().unwrap();
         sender

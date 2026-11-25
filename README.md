@@ -39,27 +39,38 @@ When combined with `--scope`, the catalog must point to the selected database.
 
 ```sh
 kee read --scope tech --list
+kee read --scope tech openrouter-local --identify --terminal
+kee read --scope tech openrouter-local another-alias --terminal -- just start
 kee read --scope tech hetzner-personal --terminal -- hcloud server list
 kee read --scope tech ssh-vps --terminal -- /usr/bin/ssh-add -t 15m -
 ```
 
-These examples require your configured aliases and consumer tools. Read works
-from any directory. A consumer command after `--` is required: kee never prints
-the selected value. Text goes to the mapped environment variable; a whole
-attachment goes to stdin with exact binary bytes preserved. Duplicate entry
-paths fail. Names/descriptions can be referenced from AGENTS without values.
+The examples require configured aliases and consumer tools. Read works from
+any directory. For secret delivery, put one trusted consumer command after
+`--`. Load ordinary settings as usual, for example through a Justfile dotenv
+recipe. Kee overlays the mapped environment variables in the consumer process.
+Keep the secret variables empty or absent in the project's dotenv file.
 
-Without `--terminal`, the password prompt appears in your current local TTY.
-With it, native Terminal displays the target and accepts the password locally;
-the calling process receives only the chosen value over a private socket.
-Temporary launcher files contain paths only. The master is not placed in argv,
-environment, logs or a plaintext file. There is no persistent unlock cache.
-Explicit `--password-stdin` supports private-pipe automation; never pass real
-masters via agent calls, shell command text or environment variables.
+Start with the exact entry path in `entry`. Run `--identify` once and replace
+`entry` with `entry_uuid` in the catalog. Kee prints only the ID for that
+operation. A UUID binding survives moving and renaming the record within the
+same database. Keep the requested attribute name exact, for example
+`"field": "API Token"`. Keep the app variable stable, for example
+`"env": "OPENROUTER_API_KEY"`.
 
-The consumer can disclose its value. This is model-output hygiene, not isolation
-from malicious same-user code or per-entry authorization. The trusted helper and
-KeePassXC handle the master in memory. See [the read contract](business/read.md).
+Select up to eight text aliases for one command. Kee validates and resolves all
+of them before starting the consumer. Whole attachments are delivered one at
+a time to stdin and preserve exact binary bytes. `--list` shows only metadata.
+
+By default the hidden password prompt is in the current local TTY.
+`--terminal` opens one native Terminal window for the entire selection. Enter
+the master password once. Kee holds no unlock cache and the helper exits
+after delivery. Temporary launcher files contain paths only. Explicit
+`--password-stdin` is intended for private-pipe automation with test fixtures.
+
+Keep the catalog and consumer trusted. Code running in the consumer can read
+its own environment and can disclose received values. See
+[the read contract](business/read.md).
 
 ## Install and update
 

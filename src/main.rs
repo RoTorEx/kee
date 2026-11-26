@@ -12,7 +12,7 @@ use crossterm::{
     execute, queue,
     terminal::{Clear, ClearType, disable_raw_mode, enable_raw_mode, size},
 };
-use dialoguer::{Input, theme::ColorfulTheme};
+use dialoguer::{Input, Select, theme::ColorfulTheme};
 use kee::{
     config::{self, Config, Scope},
     input::{self, Payload},
@@ -66,6 +66,20 @@ enum Commands {
         timeout_seconds: u64,
         #[arg(last = true)]
         command: Vec<OsString>,
+    },
+    /// Find a vault entry by title or group and bind a persistent alias
+    #[command(name = "match")]
+    Match {
+        alias: String,
+        /// Exact KeePass attribute name
+        #[arg(long, default_value = "Input")]
+        field: String,
+        /// Environment variable supplied to the consumer
+        #[arg(long)]
+        env: String,
+        /// Metadata-only access catalog (defaults to the scope catalog)
+        #[arg(long)]
+        catalog: Option<PathBuf>,
     },
     #[command(name = "__read-unlock", hide = true)]
     ReadUnlock {
@@ -361,6 +375,57 @@ fn run() -> Result<()> {
             } else {
                 std::process::exit(read::execute(&selection, data, &command)?);
             }
+        }
+        Commands::Match {
+            alias,
+            field,
+            env,
+            catalog,
+        } => {
+            read::disable_core_dumps()?;
+            let scope = required_scope()?;
+            let config = Config::load(scope)?;
+            let path = match catalog {
+                Some(path) => path,
+                None => scope.catalog_path()?,
+            };
+            let theme = ColorfulTheme::default();
+            let query: String = Input::with_theme(&theme)
+                .with_prompt("Search entry titles and groups")
+                .allow_empty(true)
+                .interact_text()?;
+            let entries = {
+                let password = read::prompt(false)?;
+                read::matching_entries(&config, &password, &query, &field)?
+            };
+            ensure!(
+                !entries.is_empty(),
+                "No matching entries with the requested field"
+            );
+            let labels: Vec<_> = entries
+                .iter()
+                .map(|entry| format!("{}  [{}]", entry.path, entry.id))
+                .collect();
+            let choice = Select::with_theme(&theme)
+                .with_prompt("Choose the entry to bind")
+                .items(&labels)
+                .interact_opt()?
+                .context("Cancelled; no binding saved")?;
+            let entry = &entries[choice];
+            read::Catalog::bind(
+                &path,
+                &config,
+                &alias,
+                read::Binding {
+                    entry: String::new(),
+                    entry_uuid: Some(entry.id.to_string()),
+                    field,
+                    description: format!("Credential for {alias}"),
+                    env: Some(env),
+                    attachment: None,
+                },
+            )?;
+            println!("Bound {alias} → {}", entry.id);
         }
         Commands::ReadUnlock { socket } => read::unlock_helper(&socket)?,
         Commands::Config {

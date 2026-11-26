@@ -86,6 +86,42 @@ fn native_read_refuses_duplicate_missing_field_and_wrong_master() {
 }
 
 #[test]
+fn match_catalog_records_only_metadata_and_preserves_existing_bindings() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = fixture(&dir.path().join("read.kdbx"), true);
+    let before = fs::read(&config.database).unwrap();
+    let entries = read::matching_entries(&config, PASSWORD, "SERVICE dev", "Input").unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_ne!(entries[0].id, entries[1].id);
+    assert!(entries.iter().all(|entry| entry.path == "dev / service"));
+    assert!(
+        read::matching_entries(&config, PASSWORD, "dev", "Missing")
+            .unwrap()
+            .is_empty()
+    );
+
+    let path = dir.path().join("catalog.json");
+    let mut selected = binding();
+    selected.entry.clear();
+    selected.entry_uuid = Some(entries[0].id.to_string());
+    read::Catalog::bind(&path, &config, "selected", selected.clone()).unwrap();
+    read::Catalog::bind(&path, &config, "second", selected.clone()).unwrap();
+    assert!(read::Catalog::bind(&path, &config, "selected", selected).is_err());
+    let catalog = read::Catalog::load(&path).unwrap();
+    assert_eq!(catalog.secrets.len(), 2);
+    assert_eq!(
+        catalog.secrets["selected"].entry_uuid,
+        Some(entries[0].id.to_string())
+    );
+    assert!(
+        !fs::read_to_string(path)
+            .unwrap()
+            .contains("multiline-value")
+    );
+    assert_eq!(fs::read(&config.database).unwrap(), before);
+}
+
+#[test]
 fn uuid_follows_rename_and_move_and_rejects_recycled_entries() {
     let dir = tempfile::tempdir().unwrap();
     let config = fixture(&dir.path().join("read.kdbx"), false);

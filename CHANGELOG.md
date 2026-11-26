@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Add interactive `kee match` to find an entry by title or group and save a
+  metadata-only alias without revealing its values.
+
 - Bind read aliases to entry UUIDs that survive moving or renaming entries.
   Use `kee read NAME --identify` to discover the UUID for a path binding.
 - Deliver up to eight selected environment values to one command with one

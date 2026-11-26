@@ -5,6 +5,7 @@ use crate::{
     vault,
 };
 use anyhow::{Context, Result, bail, ensure};
+use fs2::FileExt;
 use keepass::{
     Database, DatabaseKey,
     db::{EntryId, EntryRef},
@@ -197,6 +198,44 @@ impl Catalog {
         Ok(catalog)
     }
 
+    pub fn bind(path: &Path, config: &Config, alias: &str, binding: Binding) -> Result<()> {
+        let parent = path
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let lock = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(path.with_extension("json.lock"))?;
+        FileExt::lock_exclusive(&lock)?;
+        let mut catalog = if path.try_exists()? {
+            let catalog = Self::load(path)?;
+            ensure!(
+                catalog.database.canonicalize()? == config.database.canonicalize()?,
+                "Access catalog belongs to a different database"
+            );
+            catalog
+        } else {
+            Self {
+                version: 1,
+                database: config.database.clone(),
+                key_file: config.key_file.clone(),
+                cli: config.cli.clone(),
+                secrets: BTreeMap::new(),
+            }
+        };
+        ensure!(!catalog.secrets.contains_key(alias), "Alias already exists");
+        catalog.secrets.insert(alias.to_owned(), binding);
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        serde_json::to_writer_pretty(&mut file, &catalog)?;
+        Self::load(file.path())?;
+        file.as_file().sync_all()?;
+        file.persist(path)?;
+        Ok(())
+    }
+
     pub fn config(&self) -> Config {
         Config {
             database: self.database.clone(),
@@ -289,14 +328,92 @@ fn resolve<'a>(database: &'a Database, binding: &Binding) -> Result<EntryRef<'a>
         ensure!(candidates.next().is_none(), "Entry path is ambiguous");
         found
     };
-    if let Some(recycle) = database.recycle_bin() {
-        let mut group_id = Some(entry.parent().id());
-        while let Some(parent) = group_id.and_then(|id| database.group(id)) {
-            ensure!(parent.id() != recycle.id(), "Entry is in the recycle bin");
-            group_id = parent.parent().map(|group| group.id());
+    ensure!(
+        !is_recycled(database, &entry),
+        "Entry is in the recycle bin"
+    );
+    Ok(entry)
+}
+
+fn is_recycled(database: &Database, entry: &EntryRef<'_>) -> bool {
+    let Some(recycle) = database.recycle_bin() else {
+        return false;
+    };
+    let mut group = Some(entry.parent().id());
+    while let Some(parent) = group.and_then(|id| database.group(id)) {
+        if parent.id() == recycle.id() {
+            return true;
+        }
+        group = parent.parent().map(|group| group.id());
+    }
+    false
+}
+
+pub struct EntryMatch {
+    pub id: Uuid,
+    pub path: String,
+}
+
+pub fn matching_entries(
+    config: &Config,
+    password: &str,
+    query: &str,
+    field: &str,
+) -> Result<Vec<EntryMatch>> {
+    let (database, before) = open_database(config, password)?;
+    let query = query.to_lowercase();
+    let mut matches = Vec::new();
+    for entry in database.iter_all_entries() {
+        if !entry.fields.contains_key(field) || is_recycled(&database, &entry) {
+            continue;
+        }
+        let mut parts = vec![entry.get_title().unwrap_or("(untitled)").to_owned()];
+        let mut group_id = entry.parent().id();
+        while group_id != database.root().id() {
+            let group = database.group(group_id).context("Missing entry group")?;
+            parts.push(group.name.clone());
+            group_id = group.parent().context("Missing parent group")?.id();
+        }
+        parts.reverse();
+        let path = parts.join(" / ");
+        let searchable = path.to_lowercase();
+        if query
+            .split_whitespace()
+            .all(|word| searchable.contains(word))
+        {
+            matches.push(EntryMatch {
+                id: entry.id().uuid(),
+                path: path
+                    .chars()
+                    .map(|ch| if ch.is_control() { ' ' } else { ch })
+                    .collect(),
+            });
         }
     }
-    Ok(entry)
+    matches.sort_by(|left, right| left.path.cmp(&right.path).then(left.id.cmp(&right.id)));
+    ensure!(
+        before == Sha256::digest(fs::read(&config.database)?),
+        "Database changed during lookup; retry"
+    );
+    Ok(matches)
+}
+
+fn open_database(
+    config: &Config,
+    password: &str,
+) -> Result<(Database, sha2::digest::Output<Sha256>)> {
+    config.validate()?;
+    let bytes = fs::read(&config.database)?;
+    let digest = Sha256::digest(&bytes);
+    let mut key = DatabaseKey::new().with_password(password);
+    if let Some(path) = &config.key_file {
+        key = key
+            .with_keyfile(&mut File::open(path)?)
+            .map_err(|_| anyhow::anyhow!("Cannot read key file"))?;
+    }
+    let database = Database::open(&mut bytes.as_slice(), key)
+        .map_err(|_| anyhow::anyhow!("Cannot open database with the supplied unlock factors"))?;
+    Ok((database, digest))
 }
 
 fn validate_value(binding: &Binding, value: &[u8]) -> Result<()> {
@@ -324,18 +441,7 @@ pub fn selected_values(
     if !identify && selection.len() == 1 && selection[0].1.entry_uuid.is_none() {
         return Ok(vec![value(config, &selection[0].1, password)?]);
     }
-    config.validate()?;
-    let bytes = fs::read(&config.database)?;
-    let before = Sha256::digest(&bytes);
-    let mut key = DatabaseKey::new().with_password(password);
-    if let Some(path) = &config.key_file {
-        key = key
-            .with_keyfile(&mut File::open(path)?)
-            .map_err(|_| anyhow::anyhow!("Cannot read key file"))?;
-    }
-    let database = Database::open(&mut bytes.as_slice(), key)
-        .map_err(|_| anyhow::anyhow!("Cannot open database with the supplied unlock factors"))?;
-    drop(bytes);
+    let (database, before) = open_database(config, password)?;
     let mut total = 0;
     let mut values = Vec::with_capacity(selection.len());
     for (alias, binding) in selection {

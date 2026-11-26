@@ -10,6 +10,13 @@ Use `--identify` with a unique existing path to print its UUID and then replace
 `entry` with `entry_uuid` in the catalog. UUIDs survive title and folder changes
 in the same database. A replacement entry with a new UUID requires rebinding.
 
+Use `kee match iragnes-release-digest --scope tech --field "API Token" --env GH_TOKEN`
+in a local Terminal to search the group tree and select an entry. Search matches
+words against group names and titles. The picker shows paths and UUIDs only.
+It checks that the named field exists and saves its name, the UUID and the
+environment mapping in the catalog. It does not change the database, and an
+existing alias is never overwritten.
+
 The default catalog is `~/.toolbelt/kee/access.json` for `tech` and
 `~/.toolbelt/kee/access-life.json` for `life`. The selected scope supplies the
 database, key file and CLI. The catalog must point to that database.

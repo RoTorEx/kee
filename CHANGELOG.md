@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Add `kee transfer` to install a selected alias as an encrypted systemd
+  credential over a pinned SSH connection.
+
 - Add interactive `kee match` to find an entry by title or group and save a
   metadata-only alias without revealing its values.
 

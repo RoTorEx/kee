@@ -1,3 +1,4 @@
+mod transfer;
 mod update;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -66,6 +67,24 @@ enum Commands {
         timeout_seconds: u64,
         #[arg(last = true)]
         command: Vec<OsString>,
+    },
+    /// Install one Kee alias as an encrypted systemd credential over SSH
+    Transfer {
+        /// Credential alias in the scope catalog
+        #[arg(long)]
+        source: String,
+        /// SSH host or user@host (host key must already be trusted)
+        #[arg(long)]
+        target: String,
+        /// systemd credential ID expected by the service
+        #[arg(long)]
+        credential: String,
+        /// Filename in the remote encrypted credential store
+        #[arg(long)]
+        file: Option<String>,
+        /// Request the password in a separate native Terminal window
+        #[arg(long)]
+        terminal: bool,
     },
     /// Find a vault entry by title or group and bind a persistent alias
     #[command(name = "match")]
@@ -375,6 +394,45 @@ fn run() -> Result<()> {
             } else {
                 std::process::exit(read::execute(&selection, data, &command)?);
             }
+        }
+        Commands::Transfer {
+            source,
+            target,
+            credential,
+            file,
+            terminal,
+        } => {
+            let destination = transfer::Destination::new(target, credential, file)?;
+            let scope = required_scope()?;
+            let config = Config::load(scope)?;
+            let catalog = read::Catalog::load(&scope.catalog_path()?)?;
+            ensure!(
+                catalog.database.canonicalize()? == config.database.canonicalize()?,
+                "Access catalog belongs to a different database"
+            );
+            let mut binding = catalog
+                .secrets
+                .get(&source)
+                .context("Unknown source alias; use kee read --list")?
+                .clone();
+            binding.description = format!(
+                "Install encrypted credential at {}",
+                destination.description()
+            );
+            read::disable_core_dumps()?;
+            eprintln!("Transfer {} → {}", source, destination.description());
+            let selection = vec![(source, binding)];
+            let data = if terminal {
+                read::terminal_values(config, selection, false, Duration::from_secs(300))?
+            } else {
+                let password = read::prompt(false)?;
+                read::selected_values(&config, &selection, false, &password)?
+            };
+            destination.install(&data[0])?;
+            println!(
+                "Installed encrypted credential at {}",
+                destination.description()
+            );
         }
         Commands::Match {
             alias,

@@ -29,6 +29,21 @@ in KDBX, with runtime plaintext limited to readers, pipes and the consumer.
 There is no plaintext value cache or database export on disk. A catalog is a
 selection map, not a per-entry access-control policy.
 
+## Encrypted VPS transfer
+
+```sh
+kee transfer --scope tech --source iragnes-release-digest --target alex@vps.example \
+  --credential github-token --file iragnes-github-token.cred
+```
+
+The source is a single alias in the selected scope catalog. Kee writes the
+selected value directly to SSH stdin. The server needs a pinned SSH host key,
+noninteractive sudo and systemd-creds. It encrypts and verifies the credential
+before installing it under `/etc/credstore.encrypted`. The filename defaults to
+the credential ID plus `.cred`. An existing destination is never overwritten.
+Switching a service to the credential and rotating an existing file are
+separate operations. Add `--terminal` when the caller has no controlling TTY.
+
 ## Authentication and consumer behavior
 
 - Default: a hidden prompt in the local controlling terminal. Without a TTY,

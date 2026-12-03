@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-03
+
+
 - Keep installation settings under the Kee home, with support for `KEE_HOME`
   and existing Toolbelt installations. Read an optional update repository from
   `config.json`.

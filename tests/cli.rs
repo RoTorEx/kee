@@ -48,7 +48,10 @@ fn scope_selects_the_configured_database_and_rejects_a_cross_vault_catalog() {
     let dir = tempfile::tempdir().unwrap();
     let command = || {
         let mut command = Command::new(env!("CARGO_BIN_EXE_kee"));
-        command.env("HOME", dir.path()).stdin(Stdio::null());
+        command
+            .env("HOME", dir.path())
+            .env_remove("KEE_HOME")
+            .stdin(Stdio::null());
         command
     };
     let state = dir.path().join(".toolbelt/kee");
@@ -134,6 +137,40 @@ fn scope_selects_the_configured_database_and_rejects_a_cross_vault_catalog() {
     assert!(!result.status.success());
     assert!(result.stdout.is_empty());
     assert!(String::from_utf8_lossy(&result.stderr).contains("does not match --scope life"));
+}
+
+#[test]
+fn new_installation_and_explicit_home_store_config_at_the_tool_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("synthetic.kdbx");
+    fs::write(&database, b"synthetic placeholder").unwrap();
+
+    for (override_home, root) in [
+        (None, dir.path().join(".kee")),
+        (
+            Some(dir.path().join("custom home")),
+            dir.path().join("custom home"),
+        ),
+    ] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kee"));
+        command.env("HOME", dir.path()).env_remove("KEE_HOME");
+        if let Some(home) = override_home {
+            command.env("KEE_HOME", home);
+        }
+        let output = command
+            .args(["config", "--scope", "life", "--database"])
+            .arg(&database)
+            .args(["--cli", "/usr/bin/true"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let config: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join("config.json")).unwrap()).unwrap();
+        assert_eq!(
+            config["scopes"]["life"]["database"],
+            database.canonicalize().unwrap().to_str().unwrap()
+        );
+    }
 }
 
 #[test]

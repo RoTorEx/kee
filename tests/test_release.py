@@ -1,4 +1,5 @@
 import importlib.util
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -6,8 +7,21 @@ spec = importlib.util.spec_from_file_location("release", Path(__file__).resolve(
 release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
 
+spec = importlib.util.spec_from_file_location("delivery", Path(__file__).resolve().parents[1] / "tools/delivery.py")
+delivery = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(delivery)
+
 
 class ReleaseTests(unittest.TestCase):
+    def test_artifact_check_rejects_an_embedded_build_home(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "kee"
+            binary.write_bytes(b"runtime\0/source/kee/src/main.rs")
+            delivery.check_local_paths(binary)
+            binary.write_bytes(b"runtime\0/" + b"Users" + b"/test-build/.cargo/registry")
+            with self.assertRaisesRegex(ValueError, "local build path"):
+                delivery.check_local_paths(binary)
+
     def test_exact_increasing_version(self):
         release.validate_version("0.1.0", "0.0.0")
         for version in ("v0.1.0", "0.01.0", "0.1", "0.0.0", "0.1.0;id"):

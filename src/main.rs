@@ -124,7 +124,7 @@ enum Commands {
     },
     /// Check the configured database and KeePassXC installation without unlocking
     Doctor,
-    /// Install the latest private GitHub release (requires authenticated gh)
+    /// Install the latest GitHub release using gh
     Update,
 }
 

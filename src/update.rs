@@ -12,10 +12,10 @@ fn gh(args: &[&str]) -> Result<Vec<u8>> {
         .args(args)
         .stdin(Stdio::null())
         .output()
-        .context("Install GitHub CLI and sign in to access RoTorEx/kee")?;
+        .context("Install GitHub CLI to download Kee releases")?;
     ensure!(
         output.status.success(),
-        "GitHub request failed; check gh auth status and access to RoTorEx/kee"
+        "GitHub request failed; check gh auth status and access to the release repository"
     );
     Ok(output.stdout)
 }
@@ -25,13 +25,15 @@ pub fn run() -> Result<()> {
         std::env::consts::ARCH == "aarch64",
         "This release supports Apple Silicon Macs"
     );
-    let install = config::state_dir()?.join("bin/kee");
+    let root = config::state_dir()?;
+    let install = root.join("bin/kee");
     ensure!(
         std::env::current_exe()?.canonicalize()? == install.canonicalize()?,
-        "Run the installed ~/.toolbelt/kee/bin/kee to update, or use make install-local"
+        "Run the installed Kee binary to update, or use make install-local"
     );
-    let json: serde_json::Value =
-        serde_json::from_slice(&gh(&["api", "repos/RoTorEx/kee/releases/latest"])?)?;
+    let repo = config::release_repo()?;
+    let endpoint = format!("repos/{repo}/releases/latest");
+    let json: serde_json::Value = serde_json::from_slice(&gh(&["api", &endpoint])?)?;
     let tag = json["tag_name"]
         .as_str()
         .context("Release has no version")?;
@@ -48,13 +50,13 @@ pub fn run() -> Result<()> {
         return Ok(());
     }
     let archive = format!("kee_{version}_aarch64-apple-darwin.tar.gz");
-    let dir = tempfile::tempdir_in(config::state_dir()?)?;
+    let dir = tempfile::tempdir_in(&root)?;
     gh(&[
         "release",
         "download",
         tag,
         "--repo",
-        "RoTorEx/kee",
+        &repo,
         "--pattern",
         &archive,
         "--pattern",

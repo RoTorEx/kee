@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- Keep installation settings under the Kee home, with support for `KEE_HOME`
+  and existing Toolbelt installations. Read an optional update repository from
+  `config.json`.
+- Remove local compiler paths from release binaries and reject packages that
+  contain them.
+
 - Add `kee transfer` to install a selected alias as an encrypted systemd
   credential over a pinned SSH connection.
 

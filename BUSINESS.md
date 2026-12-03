@@ -2,7 +2,7 @@
 
 ## Purpose and actor
 
-Alex needs a quick local way to capture secrets and files, then retrieve a
+The user needs a quick local way to capture secrets and files, then retrieve a
 selected dev credential for a project or an administrative command. Personal
 passwords and dev credentials should use separate databases. Capture produces a
 verified encrypted entry; read delivers a selected value without printing it.
@@ -49,10 +49,15 @@ originals. Cleanup failure is reported as a successful save with originals retai
 
 `src/main.rs` owns the dialogue; `input.rs` owns path/text distinction and source
 identity; `vault.rs` owns merge, preservation, backup, commit and Trash;
-`config.rs` owns path-only database scope settings; `read.rs` owns the separate dev
+`config.rs` owns the Kee home and its database and release settings; `read.rs` owns the separate dev
 catalog, selected-value delivery and native Terminal unlock IPC. `business/read.md`
 defines read authentication and its security boundary. `update.rs` and `tools/`
 own delivery.
+
+The Kee home owns local settings, access catalogs, encrypted backups and the
+installed binary. Kee reuses an existing Toolbelt home and supports a separate
+home selected by the user. Release builds use remapped compiler paths so
+packaged binaries can be shared without publishing machine-specific paths.
 
 ## Boundaries
 

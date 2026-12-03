@@ -72,7 +72,17 @@ pub fn home() -> Result<PathBuf> {
 }
 
 pub fn state_dir() -> Result<PathBuf> {
-    Ok(home()?.join(".toolbelt/kee"))
+    if let Some(path) = std::env::var_os("KEE_HOME") {
+        let path = PathBuf::from(path);
+        ensure!(path.is_absolute(), "KEE_HOME must be an absolute path");
+        return Ok(path);
+    }
+    let home = home()?;
+    let toolbelt = home.join(".toolbelt/kee");
+    if toolbelt.is_dir() {
+        return Ok(toolbelt);
+    }
+    Ok(home.join(".kee"))
 }
 
 pub fn private_dir(path: &std::path::Path) -> Result<()> {
@@ -87,6 +97,28 @@ fn config_document() -> Result<Map<String, Value>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Map::new()),
         Err(error) => Err(error).context("Cannot read kee configuration"),
     }
+}
+
+pub fn release_repo() -> Result<String> {
+    let document = config_document()?;
+    let repo = match document.get("release_repo") {
+        Some(value) => value.as_str().context("release_repo must be a string")?,
+        None => env!("CARGO_PKG_REPOSITORY")
+            .strip_prefix("https://github.com/")
+            .context("Missing GitHub release repository in Cargo.toml")?,
+    };
+    let valid_component = |part: &str| {
+        !matches!(part, "" | "." | "..")
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    };
+    ensure!(
+        repo.split_once('/')
+            .is_some_and(|(owner, name)| valid_component(owner) && valid_component(name)),
+        "release_repo must be a GitHub OWNER/REPOSITORY"
+    );
+    Ok(repo.to_owned())
 }
 
 impl Config {

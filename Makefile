@@ -9,7 +9,7 @@ install:
 	cargo fetch --locked
 
 build:
-	cargo build --release --locked
+	python3 tools/delivery.py build
 
 test:
 	cargo test --locked

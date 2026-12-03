@@ -43,7 +43,8 @@ def main():
         upstream = run("git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}", capture=True).strip()
         if upstream != "origin/main":
             raise ValueError("Expected the personal origin/main upstream")
-        run("git", "push", "--atomic", "origin", "HEAD:main", "refs/tags/" + tag)
+        tag_ref = "refs/tags/" + tag
+        run("git", "push", "--atomic", "--no-follow-tags", "origin", "HEAD:refs/heads/main", f"{tag_ref}:{tag_ref}")
         return
     if len(sys.argv) != 1:
         raise ValueError("Run make release, or make release-push")

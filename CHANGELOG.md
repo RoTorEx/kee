@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-04
+
+
 - Mark public and custom Kee homes and keep each installation's database references and updater together.
 - Require the reviewed annotated tag and validate the stable or prerelease assets and GitHub Latest after publishing.
 

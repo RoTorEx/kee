@@ -157,7 +157,17 @@ fn native_add_saves_password_notes_attributes_and_whole_files_together() -> Resu
         attachments: vec![SourceFile::read(&a)?, SourceFile::read(&b)?],
         ..Draft::default()
     };
+    let ambiguous = crate::read::BindSource::new(None, None, None)?;
+    assert!(ambiguous.draft_binding("client", &draft).is_err());
+    let exact = crate::read::BindSource::new(None, None, Some("synthetic.json".into()))?;
+    let binding = exact.draft_binding("client", &draft)?;
     let saved = vault::save_fixture(&config, &draft, PASSWORD, &dir.path().join("backups"))?;
+    let catalog_path = dir.path().join("access.json");
+    crate::read::Catalog::bind_saved(&catalog_path, &config, "client", binding.clone(), &saved)?;
+    let catalog = crate::read::Catalog::load(&catalog_path)?;
+    let selection = vec![("client".into(), catalog.secrets["client"].clone())];
+    let payload = crate::read::selected_values(&config, &selection, false, PASSWORD)?;
+    assert_eq!(payload[0].as_slice(), b"{not even valid JSON}");
     assert!(a.exists() && b.exists()); // Save never deletes; Trash is a separate post-verification step.
     vault::verify_added(&vault::export(&config, PASSWORD)?, saved.entry_id, &draft)?;
     let db = Database::open(
@@ -178,6 +188,15 @@ fn native_add_saves_password_notes_attributes_and_whole_files_together() -> Resu
     assert!(new.fields["API Token"].is_protected());
     assert!(new.fields["Secret URL"].is_protected());
     assert_eq!(new.attachments().count(), 2);
+
+    // Simulate sync restoring the previous encrypted version before a second binding.
+    let catalog_before = fs::read(&catalog_path)?;
+    fs::copy(&saved.backup, &config.database)?;
+    let error = crate::read::Catalog::bind_saved(&catalog_path, &config, "stale", binding, &saved)
+        .unwrap_err();
+    assert!(error.to_string().contains("Database changed"));
+    assert_eq!(fs::read(&catalog_path)?, catalog_before);
+    assert!(a.exists() && b.exists());
     Ok(())
 }
 

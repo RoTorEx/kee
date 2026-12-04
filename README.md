@@ -8,40 +8,32 @@ credentials to commands. Rust, Apple Silicon macOS, KDBX4, and KeePassXC in
 kee add --scope life
 ```
 
-1. **Name** goes to `Title`.
-2. **Username** goes to `UserName`.
-3. **URL** goes to `URL`.
-4. **Entry password** goes to the protected `Password` field.
+Type a name and press Enter to save. The draft already shows the destination,
+the KeePass field mapping and any additions. Tab moves through the optional
+username, URL and entry password. Shift+Tab from Name jumps to the actions.
+From the action row, `F` attaches files, `A` adds a protected named attribute
+and `N` opens notes. Each change returns to the same draft. Esc goes back from
+an optional editor and cancels from the draft.
 
-Enter skips any optional step. The entry overview shows the database, group,
-filled fields and attachment names while keeping values hidden. It offers
-`Save entry`, `Add additional attribute`, `Add attachments`, `Add or edit
-notes`, `Edit field` and `Cancel`. Changes return to the updated overview.
-From the overview, press `A` to add an attribute or `F` to attach files.
-The menus also accept arrow keys, Enter and Esc.
-
-`Edit field` lets you correct the name, username, URL, entry password or a
-protected attribute value. Enter an empty replacement to clear the entry
-password. `Remove attribute` and `Remove attachment` appear when those items
-are present. Choose one by name to remove it from the draft. Removing an
-attachment leaves the file on disk. Choose `Back` or press Esc in a selection
-menu to return to the overview.
-
-Enter a name and a masked, protected value for each additional attribute.
-Use `Input` when a consumer expects the existing default attribute. Notes
-go to `Notes`. For attachments, type paths or drag one or more files in each
-batch. Files stay whole, including JSON and `.env`. The file input supports
-Finder quoting, spaces and Unicode names.
+Edit standard fields in place. The action row offers editing or removing
+existing attributes and removing individual attachments. Enter paths or drag
+one or more files into the attachment prompt. Files stay whole, including
+JSON and `.env`. Removing one from the draft keeps the original file.
 
 Entries go to the root-level `_inbox`. Every add creates a new UUID, even for a
 repeated title. Organize entries later in your usual KeePass application.
 
-Choose `Save entry`, quit KeePassXC/KeePassium when prompted and enter the
-database password once at the hidden local prompt. Originals stay in place by
-default. Pass `kee add --trash-originals` to move unchanged originals to macOS
-Trash after a verified save. Changed files and failed Trash operations leave
-those originals in place. Esc returns from masked optional input to the
-overview. Esc in the overview or `Cancel` discards the draft.
+Enter the database password once at the hidden local prompt. If KeePassXC or
+KeePassium is open, Kee continues as soon as the app closes. Pass
+`kee add --trash-originals` to move unchanged originals to macOS Trash after
+verification. Originals stay in place by default.
+
+To capture and bind a file in one save, run
+`kee add --scope tech --bind calendar-client --attachment-name calendar-oauth.json`.
+Add the named file in the draft. Kee saves the entry, verifies the source and
+records its UUID in the scope catalog. For a text field, use
+`--bind NAME --field "API Token" --env API_TOKEN`. See the
+[workflow scenarios and field mapping](business/workflows.md).
 
 ## Read a dev secret
 
@@ -54,6 +46,7 @@ When combined with `--scope`, the catalog must point to the selected database.
 ```sh
 kee read --scope tech --list
 kee read --scope tech --list --details
+kee read --scope tech --list --json
 kee read --scope tech openrouter-local --identify --terminal
 kee read --scope tech openrouter-local another-alias --terminal -- just start
 kee read --scope tech hetzner-personal --terminal -- hcloud server list
@@ -73,21 +66,27 @@ same database. Keep the requested attribute name exact, for example
 `"field": "API Token"`. Keep the app variable stable, for example
 `"env": "OPENROUTER_API_KEY"`.
 
-Run `kee match --scope tech --attachment NAME` to pick an entry and an
-attachment and save its UUID-based stdin binding. For a text binding, use
-`kee match --scope tech NAME --field "API Token" --env OPENROUTER_API_KEY`.
+Use the exact entry UUID and filename to bind in one unlock. If the UUID is
+unknown, search and select the entry and file in one list.
+
+```sh
+kee match --scope tech calendar-client --entry-uuid "$entry_id" --attachment-name calendar-oauth.json
+kee match --scope tech calendar-client --attachment --query Calendar
+kee match --scope tech openrouter-local --entry-uuid "$entry_id" --field "API Token" --env OPENROUTER_API_KEY
+```
 
 Select up to eight text aliases for one command. Kee validates and resolves all
 of them before starting the consumer. Whole attachments are delivered one at
 a time to stdin and preserve exact binary bytes. `--list --details` shows the
-database, entry path or UUID, source field or attachment, and delivery channel.
-Both listing modes use catalog metadata without unlocking the database.
+database, entry path or UUID, source and delivery channel. `--list --json`
+emits the versioned catalog for a script. Listing uses catalog metadata without
+unlocking the database.
 
 By default the hidden password prompt is in the current local TTY.
-`--terminal` opens one native Terminal window for the entire selection. Enter
-the master password once. Kee holds no unlock cache and the helper exits
-after delivery. Temporary launcher files contain paths only. Explicit
-`--password-stdin` is intended for private-pipe automation with test fixtures.
+`--terminal` opens one native Terminal window for the entire selection. Both
+interactive prompts show the mapping and the consumer executable's name before
+the master password. Kee holds no unlock cache. `--password-stdin` requires a
+private pipe from a trusted caller. Exact `match` also supports that flag.
 
 Keep the catalog and consumer trusted. Code running in the consumer can read
 its own environment and can disclose received values. See

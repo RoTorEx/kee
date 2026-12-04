@@ -10,16 +10,17 @@ Use `--identify` with a unique existing path to print its UUID and then replace
 `entry` with `entry_uuid` in the catalog. UUIDs survive title and folder changes
 in the same database. A replacement entry with a new UUID requires rebinding.
 
-Use `kee match iragnes-release-digest --scope tech --field "API Token" --env GH_TOKEN`
-in a local Terminal to search the group tree and select an entry. Search matches
-words against group names and titles. The picker shows paths and UUIDs only.
-It checks that the named field exists and saves its name, the UUID and the
-environment mapping in the catalog. It does not change the database, and an
-existing alias is never overwritten.
+To bind a known source, supply `--entry-uuid` and either `--env` with the exact
+field or `--attachment-name` with the exact filename. Kee unlocks once and
+validates the selected value before recording the mapping. `--attachment`
+with a UUID can use the sole attachment. With several attachments Kee asks
+which one to use. Without a UUID, `match` opens a filterable list of entry and
+source pairs. `--query` seeds the filter. Paths, UUIDs, names and the delivery
+channel are visible in the picker. Binding preserves KDBX and existing aliases.
 
-`kee match --scope tech --attachment NAME` filters the picker to entries with
-attachments and offers their filenames. The catalog records the selected UUID
-and attachment name for one consumer's stdin.
+`kee add --bind` uses the just-verified entry and creates the mapping without
+another unlock. For both binding paths Kee checks the source version while it
+holds the catalog lock before saving the mapping.
 
 The default catalog is `~/.toolbelt/kee/access.json` for `tech` and
 `~/.toolbelt/kee/access-life.json` for `life`. The selected scope supplies the
@@ -28,6 +29,7 @@ Standalone `--catalog` uses the database, key file and CLI declared in the
 catalog. `--list` shows aliases and descriptions without opening a database.
 `--list --details` also shows the database, entry locator, exact field or
 attachment name, and the environment variable or stdin destination.
+`--list --json` emits the versioned metadata catalog.
 No real catalog is installed automatically. See `examples/access.json`.
 
 Only names and descriptions belong in AGENTS/config maps. Secret values remain
@@ -52,16 +54,19 @@ separate operations. Add `--terminal` when the caller has no controlling TTY.
 
 ## Authentication and consumer behavior
 
-- Default: a hidden prompt in the local controlling terminal. Without a TTY,
+- Default unlock uses the hidden prompt in the local controlling terminal. Without a TTY,
   fail and suggest `--terminal`. There is no echoing fallback.
-- `--terminal`: open the same installed kee as a helper in native Terminal. It
-  displays the database, aliases, locators and purposes before one hidden password prompt.
+- `--terminal` opens the same installed kee as a helper in native Terminal. It
+  displays the database, aliases, locators, delivery channel and consumer
+  executable name before one hidden password prompt.
   The helper receives path-only metadata and returns only the selected values
   over a private Unix socket, never the master. Unique request identifiers let
   tests select the correct window without touching unrelated tabs.
-- Explicit `--password-stdin`: private-pipe automation. Do not put actual masters
-  in shell arguments, environment, plaintext files or agent tool calls. Tests
-  use only publicly documented synthetic passwords.
+- Explicit `--password-stdin` accepts one line from a private pipe and rejects a
+  TTY before reading. For `match`, it requires a UUID and either the exact field
+  or filename. For `read`, one or more catalog aliases supply the selection.
+  The caller owns the unlock factors and must keep them out of arguments,
+  environment, plaintext files and tool calls.
 - UUID and batch reads open KDBX once with the existing Rust KeePass reader
   and close it before starting the consumer. The selected field is literal and
   case-sensitive. The reader does not expand KeePass field references. Missing,

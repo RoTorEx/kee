@@ -145,6 +145,14 @@ fn clean(value: &str) -> bool {
     !value.is_empty() && !value.chars().any(char::is_control)
 }
 
+fn valid_env_name(env: &str) -> bool {
+    !env.is_empty()
+        && env
+            .bytes()
+            .enumerate()
+            .all(|(i, b)| b == b'_' || b.is_ascii_alphabetic() || (i > 0 && b.is_ascii_digit()))
+}
+
 impl Catalog {
     pub fn load(path: &Path) -> Result<Self> {
         let bytes = fs::read(path)
@@ -179,13 +187,7 @@ impl Catalog {
                 );
             }
             if let Some(env) = &item.env {
-                ensure!(
-                    !env.is_empty()
-                        && env.bytes().enumerate().all(|(i, b)| b == b'_'
-                            || b.is_ascii_alphabetic()
-                            || (i > 0 && b.is_ascii_digit())),
-                    "Invalid environment variable name"
-                );
+                ensure!(valid_env_name(env), "Invalid environment variable name");
             }
             ensure!(
                 item.env.is_some() != item.attachment.is_some(),
@@ -198,11 +200,54 @@ impl Catalog {
         Ok(catalog)
     }
 
-    pub fn bind(path: &Path, config: &Config, alias: &str, binding: Binding) -> Result<()> {
-        let parent = path
-            .parent()
-            .filter(|path| !path.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
+    pub fn bind_saved(
+        path: &Path,
+        config: &Config,
+        alias: &str,
+        mut binding: Binding,
+        saved: &vault::Saved,
+    ) -> Result<()> {
+        binding.entry_uuid = Some(saved.entry_id.to_string());
+        Self::bind_verified(path, config, alias, binding, saved.installed_digest)
+    }
+
+    pub fn check_alias(path: &Path, config: &Config, alias: &str) -> Result<()> {
+        ensure!(
+            clean(alias) && !alias.starts_with('-'),
+            "Alias must be nonempty, contain no control characters and start without a hyphen"
+        );
+        ensure!(
+            catalog_parent(path).is_dir(),
+            "Access catalog directory is missing"
+        );
+        let lock_path = path.with_extension("json.lock");
+        ensure!(
+            !lock_path.try_exists()? || lock_path.is_file(),
+            "Access catalog lock path must be a regular file"
+        );
+        if path.try_exists()? {
+            Self::load_for_binding(path, config, alias)?;
+        }
+        Ok(())
+    }
+
+    fn load_for_binding(path: &Path, config: &Config, alias: &str) -> Result<Self> {
+        let catalog = Self::load(path)?;
+        ensure!(
+            catalog.database.canonicalize()? == config.database.canonicalize()?,
+            "Access catalog belongs to a different database"
+        );
+        ensure!(!catalog.secrets.contains_key(alias), "Alias already exists");
+        Ok(catalog)
+    }
+
+    fn bind_verified(
+        path: &Path,
+        config: &Config,
+        alias: &str,
+        binding: Binding,
+        database_digest: sha2::digest::Output<Sha256>,
+    ) -> Result<()> {
         let lock = fs::OpenOptions::new()
             .write(true)
             .create(true)
@@ -211,12 +256,7 @@ impl Catalog {
             .open(path.with_extension("json.lock"))?;
         FileExt::lock_exclusive(&lock)?;
         let mut catalog = if path.try_exists()? {
-            let catalog = Self::load(path)?;
-            ensure!(
-                catalog.database.canonicalize()? == config.database.canonicalize()?,
-                "Access catalog belongs to a different database"
-            );
-            catalog
+            Self::load_for_binding(path, config, alias)?
         } else {
             Self {
                 version: 1,
@@ -226,12 +266,15 @@ impl Catalog {
                 secrets: BTreeMap::new(),
             }
         };
-        ensure!(!catalog.secrets.contains_key(alias), "Alias already exists");
         catalog.secrets.insert(alias.to_owned(), binding);
-        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        let mut file = tempfile::NamedTempFile::new_in(catalog_parent(path))?;
         serde_json::to_writer_pretty(&mut file, &catalog)?;
         Self::load(file.path())?;
         file.as_file().sync_all()?;
+        ensure!(
+            database_digest == Sha256::digest(fs::read(&config.database)?),
+            "Database changed after the source was verified; check the current entry and retry the binding"
+        );
         file.persist(path)?;
         Ok(())
     }
@@ -260,6 +303,12 @@ impl Catalog {
             }
         }
     }
+}
+
+fn catalog_parent(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
 }
 
 impl Binding {
@@ -370,91 +419,232 @@ fn is_recycled(database: &Database, entry: &EntryRef<'_>) -> bool {
     false
 }
 
-pub struct EntryMatch {
-    pub id: Uuid,
-    pub path: String,
-    pub attachments: Vec<String>,
+pub enum BindSource {
+    Field { field: String, env: String },
+    Attachment(Option<String>),
 }
 
-pub fn matching_entries(
-    config: &Config,
-    password: &str,
-    query: &str,
-    field: &str,
-) -> Result<Vec<EntryMatch>> {
-    find_entries(config, password, query, Some(field))
-}
-
-pub fn matching_attachment_entries(
-    config: &Config,
-    password: &str,
-    query: &str,
-) -> Result<Vec<EntryMatch>> {
-    find_entries(config, password, query, None)
-}
-
-fn find_entries(
-    config: &Config,
-    password: &str,
-    query: &str,
-    field: Option<&str>,
-) -> Result<Vec<EntryMatch>> {
-    let (database, before) = open_database(config, password)?;
-    let query = query.to_lowercase();
-    let mut matches = Vec::new();
-    for entry in database.iter_all_entries() {
-        if field.is_some_and(|field| !entry.fields.contains_key(field))
-            || is_recycled(&database, &entry)
-        {
-            continue;
-        }
-        let mut parts = vec![entry.get_title().unwrap_or("(untitled)").to_owned()];
-        let mut group_id = entry.parent().id();
-        while group_id != database.root().id() {
-            let group = database.group(group_id).context("Missing entry group")?;
-            parts.push(group.name.clone());
-            group_id = group.parent().context("Missing parent group")?.id();
-        }
-        parts.reverse();
-        let path = parts.join(" / ");
-        let searchable = path.to_lowercase();
-        if query
-            .split_whitespace()
-            .all(|word| searchable.contains(word))
-        {
-            let mut attachments = Vec::new();
-            if field.is_none() {
-                attachments.extend(
-                    entry
-                        .attachments_named()
-                        .map(|(name, _)| name)
-                        .filter(|name| {
-                            !name.trim().is_empty() && !name.chars().any(char::is_control)
-                        })
-                        .map(str::to_owned),
-                );
-                if attachments.is_empty() {
-                    continue;
-                }
-                attachments.sort();
-                attachments.dedup();
-            }
-            matches.push(EntryMatch {
-                id: entry.id().uuid(),
-                path: path
-                    .chars()
-                    .map(|ch| if ch.is_control() { ' ' } else { ch })
-                    .collect(),
-                attachments,
-            });
+impl BindSource {
+    pub fn new(
+        field: Option<String>,
+        env: Option<String>,
+        attachment: Option<String>,
+    ) -> Result<Self> {
+        if let Some(env) = env {
+            let field = field.unwrap_or_else(default_field);
+            ensure!(
+                attachment.is_none() && clean(&field),
+                "Choose an exact field name for environment delivery"
+            );
+            ensure!(valid_env_name(&env), "Invalid environment variable name");
+            Ok(Self::Field { field, env })
+        } else {
+            ensure!(field.is_none(), "A field binding requires --env");
+            ensure!(
+                attachment.as_ref().is_none_or(|name| clean(name)),
+                "Invalid attachment name"
+            );
+            Ok(Self::Attachment(attachment))
         }
     }
-    matches.sort_by(|left, right| left.path.cmp(&right.path).then(left.id.cmp(&right.id)));
+
+    pub fn description(&self) -> String {
+        match self {
+            Self::Field { field, env } => format!("Field {field} → env {env}"),
+            Self::Attachment(Some(name)) => format!("Attachment {name} → stdin"),
+            Self::Attachment(None) => "Attachment → stdin".into(),
+        }
+    }
+
+    pub fn is_exact(&self) -> bool {
+        !matches!(self, Self::Attachment(None))
+    }
+
+    fn binding(&self, alias: &str, id: Option<Uuid>, file: Option<&str>) -> Binding {
+        let (field, env, attachment) = match self {
+            Self::Field { field, env } => (field.clone(), Some(env.clone()), None),
+            Self::Attachment(_) => (default_field(), None, file.map(str::to_owned)),
+        };
+        Binding {
+            entry: String::new(),
+            entry_uuid: id.map(|id| id.to_string()),
+            field,
+            description: format!("Credential for {alias}"),
+            env,
+            attachment,
+        }
+    }
+
+    pub fn draft_binding(&self, alias: &str, draft: &vault::Draft) -> Result<Binding> {
+        let (file, value) = match self {
+            Self::Field { field, .. } => {
+                let (_, value, _) = draft
+                    .fields()
+                    .find(|(name, _, _)| *name == field)
+                    .context("Fill the field selected for the alias before saving")?;
+                (None, value.as_bytes())
+            }
+            Self::Attachment(name) => {
+                let file = if let Some(name) = name {
+                    draft
+                        .attachments
+                        .iter()
+                        .find(|file| file.name == *name)
+                        .context("Add the named attachment before saving")?
+                } else {
+                    ensure!(
+                        draft.attachments.len() == 1,
+                        "Add one attachment or specify --attachment-name for the alias"
+                    );
+                    &draft.attachments[0]
+                };
+                (Some(file.name.as_str()), file.bytes.as_slice())
+            }
+        };
+        let binding = self.binding(alias, None, file);
+        validate_value(&binding, value)?;
+        Ok(binding)
+    }
+}
+
+pub struct BindChoice {
+    pub label: String,
+    id: Uuid,
+    binding: Binding,
+}
+
+pub struct BindMatches {
+    pub choices: Vec<BindChoice>,
+    pub automatic: bool,
+    before: sha2::digest::Output<Sha256>,
+}
+
+impl BindMatches {
+    pub fn bind(&self, index: usize, path: &Path, config: &Config, alias: &str) -> Result<Uuid> {
+        let choice = self
+            .choices
+            .get(index)
+            .context("Select a matching source")?;
+        Catalog::bind_verified(path, config, alias, choice.binding.clone(), self.before)?;
+        Ok(choice.id)
+    }
+}
+
+fn entry_path(database: &Database, entry: &EntryRef<'_>) -> Result<String> {
+    let mut parts = vec![entry.get_title().unwrap_or("(untitled)").to_owned()];
+    let mut group_id = entry.parent().id();
+    while group_id != database.root().id() {
+        let group = database.group(group_id).context("Missing entry group")?;
+        parts.push(group.name.clone());
+        group_id = group.parent().context("Missing parent group")?.id();
+    }
+    parts.reverse();
+    Ok(parts
+        .join(" / ")
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect())
+}
+
+fn choice(binding: Binding, id: Uuid, path: &str) -> BindChoice {
+    let target = binding.delivery().unwrap_or_default();
+    BindChoice {
+        label: format!("{path} · {target}  [{id}]"),
+        id,
+        binding,
+    }
+}
+
+fn choices_for_entry(
+    source: &BindSource,
+    alias: &str,
+    path: &str,
+    entry: &EntryRef<'_>,
+    strict: bool,
+) -> Result<Vec<BindChoice>> {
+    let id = entry.id().uuid();
+    if let BindSource::Field { field, .. } = source {
+        let Some(value) = entry.get(field) else {
+            ensure!(!strict, "Selected field is missing");
+            return Ok(Vec::new());
+        };
+        let binding = source.binding(alias, Some(id), None);
+        if let Err(error) = validate_value(&binding, value.as_bytes()) {
+            if strict {
+                return Err(error);
+            }
+            return Ok(Vec::new());
+        }
+        return Ok(vec![choice(binding, id, path)]);
+    }
+    if let BindSource::Attachment(Some(name)) = source {
+        let file = entry
+            .attachment_by_name(name)
+            .context("Selected attachment is missing")?;
+        let binding = source.binding(alias, Some(id), Some(name));
+        validate_value(&binding, file.data.as_slice())?;
+        return Ok(vec![choice(binding, id, path)]);
+    }
+    Ok(entry
+        .attachments_named()
+        .filter_map(|(name, file)| {
+            if !clean(name) {
+                return None;
+            }
+            let binding = source.binding(alias, Some(id), Some(name));
+            validate_value(&binding, file.data.as_slice()).ok()?;
+            Some(choice(binding, id, path))
+        })
+        .collect())
+}
+
+pub fn match_bindings(
+    config: &Config,
+    password: &str,
+    alias: &str,
+    id: Option<Uuid>,
+    source: &BindSource,
+) -> Result<BindMatches> {
+    let (database, before) = open_database(config, password)?;
+    let (mut choices, automatic) = if let Some(id) = id {
+        let entry = database
+            .entry(parse_id(&id.to_string())?)
+            .context("Entry UUID is missing")?;
+        ensure!(
+            !is_recycled(&database, &entry),
+            "Entry is in the recycle bin"
+        );
+        let automatic = source.is_exact() || entry.attachments_named().count() == 1;
+        (
+            choices_for_entry(source, alias, &entry_path(&database, &entry)?, &entry, true)?,
+            automatic,
+        )
+    } else {
+        let mut choices = Vec::new();
+        for entry in database
+            .iter_all_entries()
+            .filter(|entry| !is_recycled(&database, entry))
+        {
+            choices.extend(choices_for_entry(
+                source,
+                alias,
+                &entry_path(&database, &entry)?,
+                &entry,
+                false,
+            )?);
+        }
+        (choices, false)
+    };
+    choices.sort_by(|left, right| left.label.cmp(&right.label));
     ensure!(
         before == Sha256::digest(fs::read(&config.database)?),
         "Database changed during lookup; retry"
     );
-    Ok(matches)
+    Ok(BindMatches {
+        choices,
+        automatic,
+        before,
+    })
 }
 
 fn open_database(
@@ -554,6 +744,10 @@ pub fn disable_core_dumps() -> Result<()> {
 
 pub fn prompt(stdin_password: bool) -> Result<Zeroizing<String>> {
     let password = if stdin_password {
+        ensure!(
+            !io::stdin().is_terminal(),
+            "--password-stdin requires private non-terminal input"
+        );
         let mut bytes = Zeroizing::new(Vec::new());
         // Read from the descriptor directly. Rust's Stdin buffers even one-byte
         // reads and would otherwise swallow input meant for the consumer after exec.
@@ -580,6 +774,8 @@ pub fn prompt(stdin_password: bool) -> Result<Zeroizing<String>> {
             io::stdin().is_terminal() && io::stderr().is_terminal(),
             "Use --terminal for a separate local password window; no hidden input is available here"
         );
+        // Arm no-echo before rpassword displays the prompt.
+        let _raw = crate::ui::RawMode::enter()?;
         Zeroizing::new(rpassword::prompt_password(crate::ui::prompt(
             "Database password",
         ))?)
@@ -649,6 +845,8 @@ struct Request {
     config: Config,
     selection: Selection,
     identify: bool,
+    #[serde(default)]
+    consumer: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -695,6 +893,7 @@ pub fn terminal_values(
     config: Config,
     selection: Selection,
     identify: bool,
+    consumer: Option<String>,
     timeout: Duration,
 ) -> Result<Values> {
     let count = selection.len();
@@ -760,6 +959,7 @@ pub fn terminal_values(
             config,
             selection,
             identify,
+            consumer,
         },
     )?;
     let mut reply: Reply = receive(&mut stream)?;
@@ -782,7 +982,7 @@ pub fn terminal_values(
         .collect())
 }
 
-pub fn show_unlock(config: &Config, selection: &Selection, identify: bool) {
+pub fn show_unlock(config: &Config, selection: &Selection, identify: bool, consumer: Option<&str>) {
     crate::ui::screen("Unlock database", &config.database);
     crate::ui::line(&format!("Database path · {}", config.database.display()));
     crate::ui::section(if identify {
@@ -797,6 +997,9 @@ pub fn show_unlock(config: &Config, selection: &Selection, identify: bool) {
             crate::ui::line(&delivery);
         }
     }
+    if let Some(consumer) = consumer {
+        crate::ui::line(&format!("Consumer · {consumer}"));
+    }
     eprintln!();
 }
 
@@ -806,7 +1009,12 @@ pub fn unlock_helper(socket: &Path) -> Result<()> {
         UnixStream::connect(socket).context("Unlock request expired or is unavailable")?;
     stream.set_read_timeout(Some(Duration::from_secs(300)))?;
     let request: Request = receive(&mut stream)?;
-    show_unlock(&request.config, &request.selection, request.identify);
+    show_unlock(
+        &request.config,
+        &request.selection,
+        request.identify,
+        request.consumer.as_deref(),
+    );
     crate::ui::line(&format!(
         "Request: {}",
         socket

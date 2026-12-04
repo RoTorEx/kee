@@ -1,9 +1,10 @@
+mod draft;
 mod transfer;
 mod update;
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
-use console::{Term, style};
+use console::style;
 use crossterm::{
     cursor::MoveToColumn,
     event::{
@@ -11,22 +12,19 @@ use crossterm::{
         KeyModifiers,
     },
     execute, queue,
-    terminal::{Clear, ClearType, disable_raw_mode, enable_raw_mode, size},
+    terminal::{Clear, ClearType},
 };
-use dialoguer::Input;
 use kee::{
     config::{self, Config, Scope},
-    input, read,
-    ui::{self, KeeTheme},
-    vault::{self, Draft},
+    read, ui, vault,
 };
 use std::{
     ffi::OsString,
-    io::{self, IsTerminal, Write},
-    path::PathBuf,
-    time::{Duration, Instant},
+    io::{self, Write},
+    path::{Path, PathBuf},
+    time::Duration,
 };
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 #[derive(Parser)]
 #[command(
@@ -57,6 +55,9 @@ enum Commands {
         /// Show where each listed alias reads from and delivers its value
         #[arg(long, requires = "list")]
         details: bool,
+        /// Emit the metadata-only catalog as JSON
+        #[arg(long, requires = "list", conflicts_with = "details")]
+        json: bool,
         /// Print only the selected entry UUID for a stable catalog binding
         #[arg(long, conflicts_with = "list")]
         identify: bool,
@@ -94,18 +95,30 @@ enum Commands {
     Match {
         alias: String,
         /// Exact KeePass attribute name (defaults to Input)
-        #[arg(long, conflicts_with = "attachment")]
+        #[arg(long, conflicts_with_all = ["attachment", "attachment_name"])]
         field: Option<String>,
         /// Environment variable supplied to the consumer
         #[arg(
             long,
-            required_unless_present = "attachment",
-            conflicts_with = "attachment"
+            required_unless_present_any = ["attachment", "attachment_name"],
+            conflicts_with_all = ["attachment", "attachment_name"]
         )]
         env: Option<String>,
         /// Select a whole attachment to deliver to stdin
         #[arg(long)]
         attachment: bool,
+        /// Bind an exact entry by UUID
+        #[arg(long, value_parser = entry_uuid, conflicts_with = "query")]
+        entry_uuid: Option<uuid::Uuid>,
+        /// Exact attachment name in the selected UUID
+        #[arg(long, requires = "entry_uuid", conflicts_with = "attachment")]
+        attachment_name: Option<String>,
+        /// Start the interactive picker with this metadata filter
+        #[arg(long)]
+        query: Option<String>,
+        /// Read the master password from a private pipe for an exact binding
+        #[arg(long, requires = "entry_uuid")]
+        password_stdin: bool,
         /// Metadata-only access catalog (defaults to the scope catalog)
         #[arg(long)]
         catalog: Option<PathBuf>,
@@ -125,6 +138,18 @@ enum Commands {
         /// Move attached originals to Trash after a verified save
         #[arg(long)]
         trash_originals: bool,
+        /// Bind the verified entry in the selected scope's catalog after Save
+        #[arg(long, requires = "scope", conflicts_with_all = ["database", "key_file"])]
+        bind: Option<String>,
+        /// Bind this exact attachment instead of the sole attachment
+        #[arg(long, requires = "bind", conflicts_with_all = ["field", "env"])]
+        attachment_name: Option<String>,
+        /// Bind this field (defaults to Input when --env is supplied)
+        #[arg(long, requires = "env")]
+        field: Option<String>,
+        /// Bind a field to this environment variable instead of an attachment
+        #[arg(long, requires = "bind")]
+        env: Option<String>,
     },
     /// Choose the existing database; no passwords are saved
     Config {
@@ -141,35 +166,59 @@ enum Commands {
     Update,
 }
 
-struct TerminalGuard;
-impl Drop for TerminalGuard {
+fn entry_uuid(value: &str) -> std::result::Result<uuid::Uuid, &'static str> {
+    let id = uuid::Uuid::parse_str(value).map_err(|_| "Invalid entry UUID")?;
+    if id.is_nil() {
+        Err("Entry UUID must be nonzero")
+    } else {
+        Ok(id)
+    }
+}
+
+struct PasteGuard;
+impl Drop for PasteGuard {
     fn drop(&mut self) {
-        let _ = disable_raw_mode();
         let _ = execute!(io::stderr(), DisableBracketedPaste);
     }
 }
 
-fn render_input(out: &mut impl Write, label: &str, indicator: &str) -> Result<()> {
-    let width = size()?.0.saturating_sub(1) as usize;
-    let prompt = format!("{}{indicator}", ui::prompt(label));
+fn render_input(
+    out: &mut impl Write,
+    prompt: &str,
+    display: &str,
+    cursor: Option<usize>,
+) -> Result<()> {
+    let width = ui::Frame::columns();
+    let text = format!("{prompt}{display}");
     queue!(out, MoveToColumn(0), Clear(ClearType::UntilNewLine))?;
-    write!(out, "{}", console::truncate_str(&prompt, width, ""))?;
+    write!(out, "{}", console::truncate_str(&text, width, ""))?;
+    if let Some(cursor) = cursor {
+        let column = (console::measure_text_width(prompt) + cursor).min(width);
+        queue!(out, MoveToColumn(column as u16))?;
+    }
     out.flush()?;
     Ok(())
 }
 
-fn hidden_input(label: &str) -> Result<Option<Zeroizing<String>>> {
-    enable_raw_mode()?;
-    let guard = TerminalGuard;
+fn prompt_input(label: &str, masked: bool) -> Result<Option<Zeroizing<String>>> {
+    let raw_mode = ui::RawMode::enter()?;
+    let paste = PasteGuard;
     let mut out = io::stderr().lock();
     execute!(out, EnableBracketedPaste)?;
-    render_input(&mut out, label, "")?;
+    let prompt = ui::prompt(label);
+    render_input(&mut out, &prompt, "", None)?;
     let mut text = Zeroizing::new(String::new());
+    let mut cursor = 0;
     let accepted = loop {
         match event::read()? {
             Event::Paste(value) => {
                 let value = Zeroizing::new(value);
-                text.push_str(&value);
+                if !masked && value.chars().any(char::is_control) {
+                    render_input(&mut out, &prompt, "[paste one line]", None)?;
+                    continue;
+                }
+                text.insert_str(cursor, &value);
+                cursor += value.len();
             }
             Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
                 KeyCode::Enter => break true,
@@ -177,340 +226,36 @@ fn hidden_input(label: &str) -> Result<Option<Zeroizing<String>>> {
                 KeyCode::Char('c' | 'd') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     bail!("Cancelled; nothing was saved")
                 }
-                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    text.zeroize()
-                }
-                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => text.push(c),
-                KeyCode::Backspace => {
-                    text.pop();
-                }
-                _ => continue,
+                _ => ui::edit_line(&mut text, &mut cursor, key),
             },
             Event::Resize(_, _) => (),
             _ => continue,
         }
-        let count = text.chars().count();
-        let mut mask = "*".repeat(count.min(16));
-        if count > 16 {
-            mask.push_str(&format!(" ({count} characters)"));
+        if masked {
+            let count = text.chars().count();
+            let mut display = "*".repeat(count.min(16));
+            if count > 16 {
+                display.push_str(&format!(" ({count} characters)"));
+            }
+            let position = text[..cursor].chars().take(16).count();
+            render_input(&mut out, &prompt, &display, Some(position))?;
+        } else {
+            let width = ui::Frame::columns().saturating_sub(console::measure_text_width(&prompt));
+            let (display, position) = ui::edit_window(&text, cursor, width);
+            render_input(&mut out, &prompt, &display, Some(position))?;
         }
-        render_input(&mut out, label, &mask)?;
     };
-    let indicator = if accepted { "[hidden]" } else { "[cancelled]" };
-    render_input(&mut out, label, indicator)?;
+    let indicator = match (accepted, masked) {
+        (true, true) => "[hidden]",
+        (true, false) => "",
+        (false, _) => "[cancelled]",
+    };
+    render_input(&mut out, &prompt, indicator, None)?;
     drop(out);
-    drop(guard);
+    drop(paste);
+    drop(raw_mode);
     eprintln!();
     Ok(accepted.then_some(text))
-}
-
-fn show_overview(config: &Config, draft: &Draft, trash_originals: bool) {
-    ui::screen("Entry overview", &config.database);
-    ui::line(&draft.title);
-    ui::line(&format!(
-        "Destination · {} → _inbox",
-        config.database.display()
-    ));
-    ui::section("Fields");
-    for (field, value, protected) in draft.fields() {
-        if field == "UserName" && value.is_empty() {
-            continue;
-        }
-        let source = match field {
-            "Title" => "Name",
-            "UserName" => "Username",
-            "URL" => "URL",
-            "Password" => "Entry password",
-            "Notes" => "Notes",
-            _ => continue,
-        };
-        let protection = if protected { " (protected)" } else { "" };
-        ui::line(&format!("{source} → {field}{protection}"));
-    }
-    if !draft.attributes.is_empty() {
-        ui::section("Additional attributes");
-        for name in draft.attributes.keys() {
-            ui::line(&format!("  {name} (protected)"));
-        }
-    }
-    if !draft.attachments.is_empty() {
-        ui::section("Attachments");
-        for file in &draft.attachments {
-            ui::line(&format!("  {}", file.name));
-        }
-        ui::hint(if trash_originals {
-            "Originals go to Trash after verification."
-        } else {
-            "Originals stay in place."
-        });
-    }
-    eprintln!();
-}
-
-fn name_input(prompt: &str, initial: &str) -> Result<String> {
-    let name: String = Input::with_theme(&KeeTheme)
-        .with_prompt(prompt)
-        .with_initial_text(initial)
-        .report(false)
-        .validate_with(|name: &String| {
-            if name.trim().is_empty() || name.chars().any(char::is_control) {
-                Err("Enter a short name without control characters")
-            } else {
-                Ok(())
-            }
-        })
-        .interact_text()?;
-    Ok(name.trim().to_owned())
-}
-
-fn username_input(prompt: &str, initial: &str) -> Result<String> {
-    Ok(Input::with_theme(&KeeTheme)
-        .with_prompt(prompt)
-        .with_initial_text(initial)
-        .allow_empty(true)
-        .report(false)
-        .interact_text()?)
-}
-
-fn url_input(prompt: &str, initial: &str) -> Result<String> {
-    let url: String = Input::with_theme(&KeeTheme)
-        .with_prompt(prompt)
-        .with_initial_text(initial)
-        .allow_empty(true)
-        .report(false)
-        .validate_with(|url: &String| {
-            if url.chars().any(char::is_control) {
-                Err("Enter a URL without control characters")
-            } else {
-                Ok(())
-            }
-        })
-        .interact_text()?;
-    Ok(url.trim().to_owned())
-}
-
-fn select_draft_item(
-    config: &Config,
-    title: &str,
-    items: impl IntoIterator<Item = impl ToString>,
-) -> Result<Option<usize>> {
-    ui::screen(title, &config.database);
-    let items: Vec<_> = std::iter::once("Back".to_owned())
-        .chain(items.into_iter().map(|item| item.to_string()))
-        .collect();
-    Ok(ui::select(&items, &[], "Back")?.and_then(|index| index.checked_sub(1)))
-}
-
-fn edit_draft_field(config: &Config, draft: &mut Draft) -> Result<()> {
-    let standard = ["Name", "Username", "URL", "Entry password"];
-    let items = standard.into_iter().map(str::to_owned).chain(
-        draft
-            .attributes
-            .keys()
-            .map(|name| format!("Attribute · {name}")),
-    );
-    match select_draft_item(config, "Edit which field?", items)? {
-        Some(0) => draft.title = name_input("Edit name", &draft.title)?,
-        Some(1) => draft.username = username_input("Edit username", &draft.username)?,
-        Some(2) => draft.url = url_input("Edit URL", &draft.url)?,
-        Some(3) => {
-            ui::hint("Enter on an empty field clears the password · Esc Back");
-            if let Some(password) = hidden_input("New entry password")? {
-                draft.password = password;
-            }
-        }
-        Some(index) => {
-            let (name, value) = draft
-                .attributes
-                .iter_mut()
-                .nth(index - standard.len())
-                .context("Selected attribute is unavailable")?;
-            ui::line(&format!("Attribute · {name}"));
-            ui::hint("Enter Replace · Esc Back");
-            if let Some(replacement) = hidden_input("New protected value")? {
-                *value = replacement;
-            }
-        }
-        None => (),
-    }
-    Ok(())
-}
-
-#[derive(Clone, Copy)]
-enum ReviewAction {
-    Save,
-    AddAttribute,
-    AddFiles,
-    EditNotes,
-    EditField,
-    RemoveAttribute,
-    RemoveFile,
-    Cancel,
-}
-
-fn review(config: &Config, draft: &mut Draft, trash_originals: bool) -> Result<()> {
-    use ReviewAction::*;
-
-    loop {
-        let mut actions = vec![
-            (Save, "Save entry", None),
-            (AddAttribute, "Add additional attribute", Some('A')),
-            (AddFiles, "Add attachments", Some('F')),
-            (EditNotes, "Add or edit notes", None),
-            (EditField, "Edit field", None),
-        ];
-        if !draft.attributes.is_empty() {
-            actions.push((RemoveAttribute, "Remove attribute", None));
-        }
-        if !draft.attachments.is_empty() {
-            actions.push((RemoveFile, "Remove attachment", None));
-        }
-        actions.push((Cancel, "Cancel", None));
-        let labels: Vec<_> = actions
-            .iter()
-            .map(|(_, label, key)| match key {
-                Some(key) => format!("[{key}] {label}"),
-                None => (*label).into(),
-            })
-            .collect();
-        let shortcuts: Vec<_> = actions
-            .iter()
-            .enumerate()
-            .filter_map(|(index, (_, _, key))| key.map(|key| (key, index)))
-            .collect();
-        show_overview(config, draft, trash_originals);
-        let action = ui::select(&labels, &shortcuts, "Cancel")?;
-        match action.map(|index| actions[index].0) {
-            Some(Save) => return Ok(()),
-            Some(AddAttribute) => {
-                ui::screen("Add additional attribute", &config.database);
-                ui::hint("Enter on an empty name goes back");
-                let name: String = Input::with_theme(&KeeTheme)
-                    .with_prompt("Attribute name")
-                    .allow_empty(true)
-                    .report(false)
-                    .validate_with(|value: &String| -> Result<(), &str> {
-                        let name = value.trim();
-                        if name.is_empty()
-                            || (vault::is_attribute_name(name)
-                                && !draft.attributes.contains_key(name))
-                        {
-                            Ok(())
-                        } else {
-                            Err("Choose a unique name outside the standard KeePass fields")
-                        }
-                    })
-                    .interact_text()?;
-                let name = name.trim();
-                if !name.is_empty()
-                    && let Some(value) = hidden_input("Protected value")?
-                {
-                    draft.attributes.insert(name.into(), value);
-                }
-            }
-            Some(AddFiles) => {
-                ui::screen("Add attachments", &config.database);
-                ui::line("Type paths or drag one or more files.");
-                eprintln!();
-                ui::hint("Enter Add · Esc Back");
-                if let Some(paths) = hidden_input("Attachments")?
-                    && let Err(error) = input::add_attachments(&mut draft.attachments, &paths)
-                {
-                    ui::line(&format!("! {error}"));
-                }
-            }
-            Some(EditNotes) => {
-                ui::screen("Edit notes", &config.database);
-                ui::hint("Enter on an empty field clears notes · Esc Back");
-                if let Some(notes) = hidden_input("Notes")? {
-                    draft.notes = notes;
-                }
-            }
-            Some(EditField) => edit_draft_field(config, draft)?,
-            Some(RemoveAttribute) => {
-                if let Some(index) =
-                    select_draft_item(config, "Remove which attribute?", draft.attributes.keys())?
-                {
-                    let name = draft.attributes.keys().nth(index).cloned();
-                    if let Some(name) = name {
-                        draft.attributes.remove(&name);
-                    }
-                }
-            }
-            Some(RemoveFile) => {
-                if let Some(index) = select_draft_item(
-                    config,
-                    "Choose attachment to remove",
-                    draft.attachments.iter().map(|file| &file.name),
-                )? {
-                    draft.attachments.remove(index);
-                }
-            }
-            Some(Cancel) | None => bail!("Cancelled; nothing was saved"),
-        }
-    }
-}
-
-fn add(config: &Config, trash_originals: bool) -> Result<()> {
-    ensure!(
-        io::stdin().is_terminal() && io::stderr().is_terminal(),
-        "kee add needs an interactive Terminal. Secret arguments and piped input are not accepted"
-    );
-    config.validate()?;
-    ui::screen("New entry", &config.database);
-    ui::hint("Enter skips optional fields");
-    let title = name_input("1/4  Name", "")?;
-    let username = username_input("2/4  Username · optional", "")?;
-    let url = url_input("3/4  URL · optional", "")?;
-    ui::hint("Ctrl+U Clear · Esc Cancel");
-    let password = hidden_input("4/4  Entry password")?.context("Cancelled; nothing was saved")?;
-    let mut draft = Draft {
-        title,
-        username,
-        url,
-        password,
-        ..Draft::default()
-    };
-    review(config, &mut draft, trash_originals)?;
-    ui::screen("Unlock to save", &config.database);
-    if vault::gui_running()? {
-        ui::line("Save and quit KeePassXC/KeePassium (Cmd+Q). Press Enter to continue.");
-        loop {
-            Term::stderr().read_line()?;
-            if !vault::gui_running()? {
-                break;
-            }
-        }
-    }
-    let password = Zeroizing::new(rpassword::prompt_password(ui::prompt("Database password"))?);
-    ensure!(!password.is_empty(), "Password is empty; nothing was saved");
-    eprintln!();
-    ui::hint("Saving and verifying…");
-    let started = Instant::now();
-    let saved = vault::save(
-        config,
-        &draft,
-        &password,
-        &config::state_dir()?.join("backups"),
-    )?;
-    let elapsed = started.elapsed().as_secs_f64();
-    ui::screen("Saved entry", &config.database);
-    ui::line(&format!("_inbox · verified in {elapsed:.1}s"));
-    ui::line(&format!("Entry {}", saved.entry_id));
-    ui::line(&format!("Encrypted backup {}", saved.backup.display()));
-    if trash_originals {
-        let retained = vault::trash_sources(&draft);
-        if !retained.is_empty() {
-            eprintln!(
-                "\n  {} Saved successfully. Kept {} originals because they changed or Trash failed.",
-                style("!").yellow(),
-                retained.len()
-            );
-            eprintln!("  Review the saved attachments before moving originals manually.");
-        }
-    }
-    eprintln!();
-    Ok(())
 }
 
 fn run() -> Result<()> {
@@ -523,6 +268,7 @@ fn run() -> Result<()> {
             catalog,
             list,
             details,
+            json,
             identify,
             terminal,
             password_stdin,
@@ -558,7 +304,9 @@ fn run() -> Result<()> {
                     command.is_empty(),
                     "--list does not accept a consumer command"
                 );
-                if details {
+                if json {
+                    println!("{}", serde_json::to_string(&catalog)?);
+                } else if details {
                     catalog.list_details();
                 } else {
                     catalog.list();
@@ -587,16 +335,24 @@ fn run() -> Result<()> {
                 .collect::<Result<read::Selection>>()?;
             read::validate_selection(&selection, identify)?;
             config.validate()?;
+            let consumer = command.first().map(|program| {
+                Path::new(program)
+                    .file_name()
+                    .unwrap_or(program)
+                    .to_string_lossy()
+                    .into_owned()
+            });
             let data = if terminal {
                 read::terminal_values(
                     config,
                     selection.clone(),
                     identify,
+                    consumer,
                     Duration::from_secs(timeout_seconds),
                 )?
             } else {
                 if !password_stdin {
-                    read::show_unlock(&config, &selection, identify);
+                    read::show_unlock(&config, &selection, identify, consumer.as_deref());
                 }
                 let password = read::prompt(password_stdin)?;
                 read::selected_values(&config, &selection, identify, &password)?
@@ -637,7 +393,7 @@ fn run() -> Result<()> {
             eprintln!("Transfer {} → {}", source, destination.description());
             let selection = vec![(source, binding)];
             let data = if terminal {
-                read::terminal_values(config, selection, false, Duration::from_secs(300))?
+                read::terminal_values(config, selection, false, None, Duration::from_secs(300))?
             } else {
                 let password = read::prompt(false)?;
                 read::selected_values(&config, &selection, false, &password)?
@@ -652,73 +408,70 @@ fn run() -> Result<()> {
             alias,
             field,
             env,
-            attachment,
+            attachment: _,
+            entry_uuid,
+            attachment_name,
+            query,
+            password_stdin,
             catalog,
         } => {
             read::disable_core_dumps()?;
             let scope = required_scope()?;
             let config = Config::load(scope)?;
+            config.validate()?;
             let path = match catalog {
                 Some(path) => path,
                 None => scope.catalog_path()?,
             };
-            let field = field.unwrap_or_else(|| "Input".into());
-            ui::screen("Bind credential", &config.database);
-            ui::line(&format!("Alias · {alias}"));
-            eprintln!();
-            let query: String = Input::with_theme(&KeeTheme)
-                .with_prompt("Search entry titles and groups")
-                .allow_empty(true)
-                .report(false)
-                .interact_text()?;
-            let entries = {
-                let password = read::prompt(false)?;
-                if attachment {
-                    read::matching_attachment_entries(&config, &password, &query)?
-                } else {
-                    read::matching_entries(&config, &password, &query, &field)?
+            let source = read::BindSource::new(field, env, attachment_name)?;
+            ensure!(
+                !password_stdin || source.is_exact(),
+                "A piped binding needs an exact field or --attachment-name"
+            );
+            read::Catalog::check_alias(&path, &config, &alias)?;
+            let header = [
+                "  Kee · Bind credential".to_owned(),
+                format!(
+                    "  Database · {}",
+                    ui::one_line(&config.database.to_string_lossy())
+                ),
+                format!("  Alias · {alias} · {}", source.description()),
+            ];
+            if !password_stdin {
+                ui::screen("Bind credential", &config.database);
+                ui::line(&format!("Alias · {alias} · {}", source.description()));
+                if let Some(id) = entry_uuid {
+                    ui::line(&format!("Entry UUID · {id}"));
                 }
+                eprintln!();
+            }
+            let matches = {
+                let password = read::prompt(password_stdin)?;
+                read::match_bindings(&config, &password, &alias, entry_uuid, &source)?
             };
             ensure!(
-                !entries.is_empty(),
-                if attachment {
-                    "No matching entries with attachments"
-                } else {
-                    "No matching entries with the requested field"
-                }
+                !matches.choices.is_empty(),
+                "No deliverable sources matched"
             );
-            let labels: Vec<_> = entries
-                .iter()
-                .map(|entry| format!("{}  [{}]", entry.path, entry.id))
-                .collect();
-            ui::screen("Choose the entry to bind", &config.database);
-            let choice =
-                ui::select(&labels, &[], "Cancel")?.context("Cancelled; no binding saved")?;
-            let entry = &entries[choice];
-            let attachment = if attachment {
-                ui::screen("Choose attachment", &config.database);
-                ui::line(&entry.path);
-                eprintln!();
-                let choice = ui::select(&entry.attachments, &[], "Cancel")?
-                    .context("Cancelled; no binding saved")?;
-                Some(entry.attachments[choice].clone())
+            let choice = if matches.automatic {
+                0
             } else {
-                None
+                let labels: Vec<_> = matches
+                    .choices
+                    .iter()
+                    .map(|choice| choice.label.as_str())
+                    .collect();
+                ui::pick(
+                    &header,
+                    &labels,
+                    query.as_deref().unwrap_or(""),
+                    "Bind",
+                    "Cancel",
+                )?
+                .context("Cancelled; no binding saved")?
             };
-            read::Catalog::bind(
-                &path,
-                &config,
-                &alias,
-                read::Binding {
-                    entry: String::new(),
-                    entry_uuid: Some(entry.id.to_string()),
-                    field,
-                    description: format!("Credential for {alias}"),
-                    env,
-                    attachment,
-                },
-            )?;
-            println!("Bound {alias} → {}", entry.id);
+            let id = matches.bind(choice, &path, &config, &alias)?;
+            println!("Bound {alias} → {id}");
         }
         Commands::ReadUnlock { socket } => read::unlock_helper(&socket)?,
         Commands::Config {
@@ -744,6 +497,10 @@ fn run() -> Result<()> {
             database,
             key_file,
             trash_originals,
+            bind,
+            attachment_name,
+            field,
+            env,
         } => {
             let c = if let Some(database) = database {
                 ensure!(scope.is_none(), "Use either --scope or --database for add");
@@ -759,7 +516,21 @@ fn run() -> Result<()> {
                 }
                 c
             };
-            add(&c, trash_originals)?;
+            let alias = if let Some(name) = bind {
+                let scope = required_scope()?;
+                let path = scope.catalog_path()?;
+                let source = read::BindSource::new(field, env, attachment_name)?;
+                read::Catalog::check_alias(&path, &c, &name)?;
+                Some(draft::Alias {
+                    scope,
+                    path,
+                    name,
+                    source,
+                })
+            } else {
+                None
+            };
+            draft::add(&c, trash_originals, alias)?;
         }
         Commands::Doctor => {
             let c = Config::load(required_scope()?)?;

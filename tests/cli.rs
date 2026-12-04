@@ -253,6 +253,7 @@ fn read_batch_starts_one_consumer_only_after_all_values_resolve() {
             .args(["--password-stdin"])
             .args(args)
             .env("TOKEN_FIRST", "old-value")
+            .env("MASTER_PASSWORD", "inherited-sentinel")
             .env("UNRELATED_CONFIG", "retained")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -270,7 +271,7 @@ fn read_batch_starts_one_consumer_only_after_all_values_resolve() {
             "--",
             "/bin/sh",
             "-c",
-            r#"read -r line && [ "$line" = leftover ] && [ "$TOKEN_FIRST" = synthetic-first ] && [ "$TOKEN_SECOND" = synthetic-second ] && [ "$UNRELATED_CONFIG" = retained ] || exit 17; echo consumer-started; exit 23"#,
+            r#"read -r line && [ "$line" = leftover ] && [ "$TOKEN_FIRST" = synthetic-first ] && [ "$TOKEN_SECOND" = synthetic-second ] && [ "$UNRELATED_CONFIG" = retained ] && [ -z "${MASTER_PASSWORD+x}" ] || exit 17; echo consumer-started; exit 23"#,
         ],
         input.as_bytes(),
     );
@@ -308,4 +309,143 @@ fn read_batch_starts_one_consumer_only_after_all_values_resolve() {
     assert!(uuid::Uuid::parse_str(std::str::from_utf8(&identified.stdout).unwrap().trim()).is_ok());
     assert!(identified.stderr.is_empty());
     assert_eq!(fs::read(&vault).unwrap(), source);
+}
+
+#[test]
+fn script_binds_exactly_lists_metadata_and_delivers_whole_attachment() {
+    use keepass::{Database, DatabaseKey, config::KdfConfig, db::Value};
+    use std::io::Write;
+
+    const MASTER: &str = "synthetic-exact-master";
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("kee-home");
+    let vault = dir.path().join("test.kdbx");
+    let expected = [0, 255, b'\n', 42];
+    let mut db = Database::new();
+    db.config.kdf_config = KdfConfig::Aes { rounds: 10_000 };
+    let id = {
+        let mut root = db.root_mut();
+        let mut entry = root.add_entry();
+        entry.set_unprotected("Title", "Calendar client");
+        entry.add_attachment("client.bin", Value::protected(expected.to_vec()));
+        let id = entry.id().uuid().to_string();
+        let mut other = root.add_entry();
+        other.set_unprotected("Title", "Calendar client");
+        other.add_attachment("client.bin", Value::protected(b"different entry".to_vec()));
+        id
+    };
+    db.save(
+        &mut fs::File::create(&vault).unwrap(),
+        DatabaseKey::new().with_password(MASTER),
+    )
+    .unwrap();
+    let initial = fs::read(&vault).unwrap();
+    let run = |args: &[&str], input: &[u8]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_kee"))
+            .current_dir(dir.path())
+            .env("KEE_HOME", &home)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    assert!(
+        run(
+            &[
+                "config",
+                "--scope",
+                "tech",
+                "--database",
+                vault.to_str().unwrap()
+            ],
+            b""
+        )
+        .status
+        .success()
+    );
+    let password = format!("{MASTER}\n");
+    let ambiguous = run(
+        &[
+            "match",
+            "client",
+            "--scope",
+            "tech",
+            "--entry-uuid",
+            &id,
+            "--attachment",
+            "--password-stdin",
+        ],
+        b"",
+    );
+    assert!(!ambiguous.status.success());
+    assert!(
+        String::from_utf8_lossy(&ambiguous.stderr).contains("exact field or --attachment-name")
+    );
+    let wrong = run(
+        &[
+            "match",
+            "client",
+            "--scope",
+            "tech",
+            "--entry-uuid",
+            &id,
+            "--attachment-name",
+            "missing.bin",
+            "--password-stdin",
+        ],
+        password.as_bytes(),
+    );
+    assert!(!wrong.status.success());
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("Selected attachment is missing"));
+    assert!(!home.join("access.json").exists());
+
+    let args = [
+        "match",
+        "client",
+        "--scope",
+        "tech",
+        "--entry-uuid",
+        &id,
+        "--attachment-name",
+        "client.bin",
+        "--password-stdin",
+    ];
+    let bound = run(&args, password.as_bytes());
+    assert!(bound.status.success(), "{:?}", bound);
+    assert!(bound.stderr.is_empty());
+    let conflict = run(&args, b"");
+    assert!(!conflict.status.success());
+    assert!(String::from_utf8_lossy(&conflict.stderr).contains("Alias already exists"));
+
+    let listed = run(&["read", "--scope", "tech", "--list", "--json"], b"");
+    assert!(listed.status.success());
+    assert!(listed.stderr.is_empty());
+    let json: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(json["secrets"]["client"]["entry_uuid"], id);
+    assert_eq!(json["secrets"]["client"]["attachment"], "client.bin");
+    let serialized = String::from_utf8(listed.stdout).unwrap();
+    assert!(!serialized.contains(MASTER) && !serialized.contains("different entry"));
+
+    let read = run(
+        &[
+            "read",
+            "--scope",
+            "tech",
+            "client",
+            "--password-stdin",
+            "--",
+            "/bin/sh",
+            "-c",
+            "/bin/cat; exit 23",
+        ],
+        password.as_bytes(),
+    );
+    assert_eq!(read.status.code(), Some(23), "{:?}", read);
+    assert_eq!(read.stdout, expected);
+    assert!(read.stderr.is_empty());
+    assert_eq!(fs::read(vault).unwrap(), initial);
 }

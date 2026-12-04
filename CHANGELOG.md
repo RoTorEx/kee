@@ -5,9 +5,13 @@
 - Mark public and custom Kee homes and keep each installation's database references and updater together.
 - Require the reviewed annotated tag and validate the stable or prerelease assets and GitHub Latest after publishing.
 
-- Use consistent terminal layouts for capture, review, alias selection and
-  unlock. Open the attribute or attachment prompt with `A` or `F` in the overview.
-- Pick a whole attachment for stdin delivery with `kee match --attachment`.
+- Capture and review in one editable draft. Press Enter to save or use `A`, `F`
+  and `N` on the action row to add attributes, files or notes.
+- Create an alias during verified save with `kee add --bind`.
+- Bind an exact entry UUID and field or filename with `kee match`. Search a
+  single list of entry and source pairs when the UUID is unknown.
+- Inspect the alias mapping as metadata-only JSON with `kee read --list --json`.
+  See the consumer executable in the interactive unlock prompt.
 
 ## [0.2.3] - 2026-12-04
 

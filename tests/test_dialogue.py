@@ -1,196 +1,245 @@
 import fcntl
+import json
 import os
 import pty
 import select
 import shlex
 import signal
 import struct
+import subprocess
 import tempfile
 import termios
 import time
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 
 
+BIN = Path(os.environ.get("CARGO_TARGET_DIR", Path.home() / "construction_side/kee/target")) / "debug/kee"
+BACK_TAB = b"\x1b[Z"
+RIGHT = b"\x1b[C"
+DOWN = b"\x1b[B"
+NATIVE = "/Applications/KeePassXC.app/Contents/MacOS/keepassxc-cli"
+PASSWORD = b"synthetic-only keeper\n"
+
+
+class Terminal:
+    def __init__(self, fd):
+        self.fd = fd
+        self.transcript = bytearray()
+
+    def resize(self, columns, rows=24):
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
+
+    def wait(self, marker, start=0):
+        markers = (marker,) if isinstance(marker, bytes) else marker
+        deadline = time.monotonic() + 8
+        while not any(item in self.transcript[start:] for item in markers):
+            if time.monotonic() > deadline:
+                raise AssertionError(f"Missing terminal marker {markers!r}")
+            if select.select([self.fd], [], [], 0.1)[0]:
+                try:
+                    chunk = os.read(self.fd, 65536)
+                    if not chunk:
+                        raise OSError("Terminal reached EOF")
+                    self.transcript.extend(chunk)
+                except OSError as error:
+                    raise AssertionError(f"Terminal closed before {markers!r}: {self.transcript[-500:]!r}") from error
+        return bytes(self.transcript[start:])
+
+    def send(self, keys, marker):
+        start = len(self.transcript)
+        os.write(self.fd, keys)
+        return self.wait(marker, start)
+
+    def paste(self, value, marker, accept=False):
+        suffix = b"\r" if accept else b""
+        return self.send(b"\x1b[200~" + value + b"\x1b[201~" + suffix, marker)
+
+
+@contextmanager
+def terminal(args, home, columns=46):
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execve(BIN, [str(BIN), *args], dict(os.environ, KEE_HOME=str(home)))
+    try:
+        tty = Terminal(fd)
+        tty.resize(columns)
+        yield tty
+    finally:
+        os.close(fd)
+        try:
+            done, _ = os.waitpid(pid, os.WNOHANG)
+            if not done:
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+        except (ChildProcessError, ProcessLookupError):
+            pass
+
+
 class DialogueTests(unittest.TestCase):
-    def test_overview_keeps_mixed_draft_private_until_save(self):
+    def setUp(self):
+        self.assertTrue(BIN.is_file(), "Run cargo test before the dialogue checks")
+
+    def test_one_draft_keeps_text_keys_and_shortcuts_separate(self):
         for columns in (46, 80):
-            with self.subTest(columns=columns):
-                self.exercise_overview(columns)
+            with self.subTest(columns=columns), tempfile.TemporaryDirectory(prefix="kee-dialog-") as directory:
+                root = Path(directory)
+                db = root / "synthetic.kdbx"
+                original = b"synthetic placeholder: cancelled before unlock"
+                db.write_bytes(original)
+                files = [root / "first file.json", root / "second.env"]
+                for file in files:
+                    file.write_bytes(b"synthetic file bytes")
+                with terminal(["add", "--database", str(db)], root / "home", columns) as tty:
+                    tty.wait(b"Entry draft")
+                    tty.wait(b"Esc Cancel")
+                    tty.send(b"\r", b"Title is required")
+                    tty.paste(b"bad multiline\nname", b"Paste one line")
+                    tty.send(b"AF synthetic draft", b"AF synthetic draft")
+                    self.assertNotIn(b"Database password", tty.transcript)
+                    self.assertNotIn(b"Kee \xc2\xb7 Add attachments", tty.transcript)
 
-    def exercise_overview(self, columns):
-        build = Path(os.environ.get("CARGO_TARGET_DIR", Path.home() / "construction_side/kee/target"))
-        binary = build / "debug/kee"
-        self.assertTrue(binary.is_file(), "Run cargo test before the dialogue checks")
-        with tempfile.TemporaryDirectory(prefix="kee-dialog-") as directory:
+                    tty.send(b"\tsynthetic-user", b"synthetic-user")
+                    tty.send(b"\tsynthetic-url", b"synthetic-url")
+                    frame = tty.send(BACK_TAB * 3, b"Arrows Move").rsplit(b"Entry draft", 1)[-1]
+                    self.assertNotIn(b"synthetic-user", frame)
+                    self.assertNotIn(b"synthetic-url", frame)
+                    self.assertEqual(frame.count(b"Present"), 2)
+
+                    tty.send(b"f", "Attachments ›".encode())
+                    paths = " ".join(shlex.quote(str(file)) for file in files).encode()
+                    frame = tty.paste(paths, b"second.env", accept=True)
+                    self.assertIn(b"first file.json", frame)
+                    tty.wait(b"Arrows Move")
+
+                    tty.send(b"A", "Attribute name ›".encode())
+                    tty.send(b"\x1b", b"Entry draft")
+                    tty.send(b"A", "Attribute name ›".encode())
+                    tty.send(b"Client token\r", "Protected value ›".encode())
+                    tty.send(b"synthetic-hidden-attribute\r", b"Protected attributes")
+                    tty.wait(b"Arrows Move")
+
+                    tty.send(b"\t\t\t\tsynthetic-hidden-entry-password", b"********")
+                    self.assertNotIn(b"synthetic-hidden-", tty.transcript)
+                    tty.send(b"\tN", "Notes ›".encode())
+                    tty.paste(b"synthetic-hidden-note\nsecond line", "Notes · Present".encode(), accept=True)
+                    tty.wait(b"Arrows Move")
+
+                    # From Save, the seventh action removes one file.
+                    tty.send(RIGHT * 6 + b"\r", b"Esc Back")
+                    start = len(tty.transcript)
+                    tty.send(DOWN * 2 + b"\r", b"Entry draft")
+                    tty.wait(b"Esc Cancel", start)
+                    frame = tty.transcript[start:].split(b"Entry draft", 1)[1]
+                    self.assertIn(b"first file.json", frame)
+                    self.assertNotIn(b"second.env", frame)
+
+                    start = len(tty.transcript)
+                    tty.resize(62)
+                    tty.wait(b"Entry draft", start)
+                    tty.send(b"\x1b", b"Cancelled; nothing was saved")
+                    self.assertTrue(termios.tcgetattr(tty.fd)[3] & termios.ECHO)
+                    self.assertNotIn(b"synthetic-hidden-", tty.transcript)
+                    self.assertEqual(db.read_bytes(), original)
+                    self.assertTrue(all(file.read_bytes() == b"synthetic file bytes" for file in files))
+
+    def test_name_and_save_go_directly_to_unlock(self):
+        with tempfile.TemporaryDirectory(prefix="kee-quick-") as directory:
             root = Path(directory)
-            database = root / "synthetic.kdbx"
-            original = b"synthetic placeholder: cancelled before unlock"
-            database.write_bytes(original)
-            files = [root / "first file.json", root / "second.env", root / "third.txt"]
-            for file in files:
-                file.write_bytes(b"synthetic file bytes")
-            pid, fd = pty.fork()
-            if pid == 0:
-                os.execv(binary, [str(binary), "add", "--database", str(database)])
-            transcript = bytearray()
-            reaped = False
-            try:
-                fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, columns, 0, 0))
+            db = root / "synthetic.kdbx"
+            db.write_bytes(b"synthetic placeholder")
+            with terminal(["add", "--database", str(db)], root / "home") as tty:
+                tty.wait(b"Esc Cancel")
+                tty.send(b"Fast entry\r", b"Unlock to save")
+                tty.wait((b"Database password", b"Save and quit KeePassXC"))
+                self.assertNotIn(b"Entry overview", tty.transcript)
+            self.assertEqual(db.read_bytes(), b"synthetic placeholder")
 
-                def until(marker, start=0):
-                    deadline = time.monotonic() + 8
-                    while marker not in transcript[start:]:
-                        if time.monotonic() > deadline:
-                            self.fail("Dialogue did not reach the expected prompt")
-                        if select.select([fd], [], [], 0.1)[0]:
-                            transcript.extend(os.read(fd, 65536))
+    def test_missing_draft_attachment_and_terminal_password_pipe_fail_before_unlock(self):
+        with tempfile.TemporaryDirectory(prefix="kee-preflight-") as directory:
+            root = Path(directory)
+            home = root / "home"
+            db = root / "synthetic.kdbx"
+            db.write_bytes(b"synthetic placeholder")
+            subprocess.run(
+                [str(BIN), "config", "--scope", "tech", "--database", str(db)],
+                env=dict(os.environ, KEE_HOME=str(home)), check=True, capture_output=True,
+            )
+            with terminal(["add", "--scope", "tech", "--bind", "demo"], home) as tty:
+                tty.wait(b"Esc Cancel")
+                tty.send(b"Fast entry\r", b"Add one attachment")
+                self.assertNotIn(b"Database password", tty.transcript)
+                tty.send(b"\x03", b"Cancelled; nothing was saved")
 
-                def choose(index, marker):
-                    start = len(transcript)
-                    os.write(fd, b"j" * index + b"\r")
-                    until(marker, start)
+            with terminal([
+                "match", "--scope", "tech", "demo", "--entry-uuid",
+                "4be46789-b679-4af3-b580-20151674ab63", "--env", "DEMO", "--password-stdin",
+            ], home) as tty:
+                tty.wait(b"requires private non-terminal input")
+                self.assertNotIn(b"Database password", tty.transcript)
 
-                def paste(value):
-                    os.write(fd, b"\x1b[200~" + value + b"\x1b[201~\r")
+            with terminal(["add", "--scope", "tech", "--bind=-demo"], home) as tty:
+                tty.wait(b"start without a hyphen")
+                self.assertNotIn(b"Database password", tty.transcript)
+            (home / "access.json.lock").mkdir()
+            with terminal(["match", "--scope", "tech", "demo", "--env", "VAR"], home) as tty:
+                tty.wait(b"lock path must be a regular file")
+                self.assertNotIn(b"Database password", tty.transcript)
+            self.assertFalse((home / "access.json").exists())
+            self.assertEqual(db.read_bytes(), b"synthetic placeholder")
 
-                def return_to_overview(keys):
-                    start = len(transcript)
-                    os.write(fd, keys)
-                    until(b"Entry overview", start)
-                    until(b"Cancel", start)
-                    return transcript[start:].split(b"Entry overview", 1)[1]
+    def test_attachment_picker_guards_hidden_selection_and_shows_consumer(self):
+        with tempfile.TemporaryDirectory(prefix="kee-pick-") as directory:
+            root = Path(directory)
+            home = root / "home"
+            catalog = home / "access.json"
+            db = root / "synthetic.kdbx"
+            source = root / "source.bin"
+            source.write_bytes(b"synthetic\0\xff")
+            title = "Synthetic attachment sources with a deliberately long title"
 
-                until(b"1/4")
-                os.write(fd, b"Synthetic UI check\r")
-                until(b"2/4")
-                os.write(fd, b"\r")
-                until(b"3/4")
-                os.write(fd, b"\r")
-                until(b"Entry password")
-                os.write(fd, b"xyz")
-                until(b"***")
-                start = len(transcript)
-                os.write(fd, b"\x7f")
-                until(b"**", start)
-                os.write(fd, b"\x15\r")
-                until(b"Entry overview")
-                until("Enter Select · Esc Cancel".encode())
-                self.assertIn(b"Entry overview", transcript)
-                self.assertIn(b"[A] Add additional attribute", transcript)
-                self.assertIn(b"[F] Add attachments", transcript)
-                self.assertNotIn(b"Database password", transcript)
-                self.assertNotIn(b"Remove attribute", transcript)
-                self.assertNotIn(b"Remove attachment", transcript)
+            def native(args, password=PASSWORD):
+                subprocess.run([NATIVE, *map(str, args)], input=password,
+                               capture_output=True, check=True, timeout=15)
 
-                start = len(transcript)
-                os.write(fd, b"f")
-                until("Attachments ›".encode(), start)
-                overview = return_to_overview(b"\x1b")
-                self.assertNotIn(b"Remove attachment", overview)
+            native(["db-create", "-q", "-p", "-t", 100, db], PASSWORD * 2)
+            native(["add", "-q", db, title])
+            for name in ("first.json", "second.json"):
+                native(["attachment-import", "-q", db, title, name, source])
+            original = db.read_bytes()
+            subprocess.run(
+                [str(BIN), "config", "--scope", "tech", "--database", str(db)],
+                env=dict(os.environ, KEE_HOME=str(home)), check=True, capture_output=True,
+            )
 
-                choose(4, b"Edit which field?")
-                choose(1, b"Edit name")
-                # Ctrl+H is read as Backspace without the PTY's cooked-mode DEL handling.
-                overview = return_to_overview(b"\b" * len("Synthetic UI check") + b"Revised draft\r")
-                self.assertIn(b"Revised draft", overview)
-                self.assertNotIn(b"Synthetic UI check", overview)
+            args = ["match", "--scope", "tech", "--attachment", "interactive", "--query", "missing"]
+            with terminal(args, home, columns=112) as tty:
+                tty.wait(b"Database password")
+                tty.send(PASSWORD, b"No matching sources")
+                tty.send(b"\r", b"No matching sources")
+                tty.send(b"\x15second", "Filter › second".encode())
 
-                choose(4, b"Edit which field?")
-                choose(2, b"Edit username")
-                overview = return_to_overview(b"synthetic-user\r")
-                self.assertIn("Username → UserName".encode(), overview)
+                start = len(tty.transcript)
+                tty.resize(40, rows=6)
+                tty.wait(b"Resize to see the source", start)
+                tty.send(b"\r", b"Resize to see the source")
+                self.assertFalse(catalog.exists())
 
-                choose(4, b"Edit which field?")
-                choose(3, b"Edit URL")
-                overview = return_to_overview(b"https://example.invalid\r")
-                self.assertIn("URL → URL".encode(), overview)
+                start = len(tty.transcript)
+                tty.resize(112)
+                tty.wait(b"Enter Bind", start)
+                self.assertIn(b"Attachment second.json", tty.transcript[start:])
+                self.assertNotIn(b"first.json", tty.transcript[start:])
+                tty.send(b"\r", b"Bound interactive")
+                self.assertNotIn(PASSWORD.strip(), tty.transcript)
 
-                choose(4, b"Edit which field?")
-                choose(4, b"New entry password")
-                overview = return_to_overview(b"synthetic-hidden-password\r")
-                self.assertIn("Entry password → Password (protected)".encode(), overview)
+            binding = json.loads(catalog.read_bytes())["secrets"]["interactive"]
+            self.assertEqual(binding["attachment"], "second.json")
+            self.assertTrue(binding["entry_uuid"])
+            self.assertEqual(db.read_bytes(), original)
 
-                choose(4, b"Edit which field?")
-                choose(4, b"New entry password")
-                overview = return_to_overview(b"\x1b")
-                self.assertIn("Entry password → Password (protected)".encode(), overview)
-
-                for name in (b"API Token", b"Client secret"):
-                    start = len(transcript)
-                    os.write(fd, b"a")
-                    until(b"Attribute name", start)
-                    start = len(transcript)
-                    os.write(fd, name + b"\r")
-                    until(b"Protected value", start)
-                    start = len(transcript)
-                    os.write(fd, b"synthetic-hidden-attribute\r")
-                    until(name + b" (protected)", start)
-                    until(b"Cancel", start)
-
-                for batch in (files[:2], files[2:]):
-                    start = len(transcript)
-                    os.write(fd, b"F")
-                    until("Attachments ›".encode(), start)
-                    start = len(transcript)
-                    paste(" ".join(shlex.quote(str(file)) for file in batch).encode())
-                    for file in batch:
-                        until(b"    " + file.name.encode(), start)
-                    until(b"Originals stay in place.", start)
-                    until(b"Cancel", start)
-
-                choose(3, "Notes ›".encode())
-                start = len(transcript)
-                paste(b"synthetic-hidden-first\nsynthetic-hidden-second")
-                until("Notes → Notes".encode(), start)
-                until(b"Cancel", start)
-                overview = transcript[start:]
-                for name in (b"API Token", b"Client secret", *(file.name.encode() for file in files)):
-                    self.assertIn(name, overview)
-
-                choose(4, b"Edit which field?")
-                choose(5, b"New protected value")
-                overview = return_to_overview(b"synthetic-hidden-replacement\r")
-                self.assertIn(b"API Token (protected)", overview)
-
-                choose(5, b"Remove which attribute?")
-                overview = return_to_overview(b"jj\r")
-                self.assertIn(b"API Token", overview)
-                self.assertNotIn(b"Client secret", overview)
-
-                choose(6, b"Choose attachment to remove")
-                overview = return_to_overview(b"\r")
-                self.assertIn(b"second.env", overview)
-
-                choose(6, b"Choose attachment to remove")
-                overview = return_to_overview(b"jj\r")
-                self.assertNotIn(b"second.env", overview)
-                for file in (files[0], files[2]):
-                    self.assertIn(file.name.encode(), overview)
-                self.assertNotIn(b"Database password", transcript)
-                os.write(fd, b"q")
-                deadline = time.monotonic() + 5
-                while time.monotonic() < deadline:
-                    if select.select([fd], [], [], 0.1)[0]:
-                        try:
-                            transcript.extend(os.read(fd, 65536))
-                        except OSError:
-                            break
-                    done, _ = os.waitpid(pid, os.WNOHANG)
-                    if done:
-                        reaped = True
-                        break
-                self.assertFalse(b"synthetic-hidden-" in transcript, "Hidden input was echoed")
-                self.assertTrue(b"Cancelled" in transcript, "Cancellation message missing")
-                self.assertEqual(database.read_bytes(), original)
-                self.assertTrue(all(file.read_bytes() == b"synthetic file bytes" for file in files))
-            finally:
-                os.close(fd)
-                if not reaped:
-                    try:
-                        done, _ = os.waitpid(pid, os.WNOHANG)
-                        if not done:
-                            os.kill(pid, signal.SIGTERM)
-                            os.waitpid(pid, 0)
-                    except ChildProcessError:
-                        pass
+            with terminal(["read", "--scope", "tech", "interactive", "--", "/bin/cat"], home, 112) as tty:
+                tty.wait(b"Database password")
+                self.assertIn("Attachment second.json → stdin".encode(), tty.transcript)
+                self.assertIn("Consumer · cat".encode(), tty.transcript)

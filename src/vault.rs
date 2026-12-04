@@ -9,6 +9,7 @@ use keepass::{
     Database, DatabaseKey,
     db::{EntryId, GroupId, Times, Value},
 };
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap},
     fs::{self, File, OpenOptions},
@@ -63,6 +64,7 @@ pub fn is_attribute_name(name: &str) -> bool {
 pub struct Saved {
     pub entry_id: Uuid,
     pub backup: PathBuf,
+    pub(crate) installed_digest: sha2::digest::Output<Sha256>,
 }
 
 pub fn gui_running() -> Result<bool> {
@@ -554,6 +556,32 @@ pub(crate) fn save_fixture(
     save_guarded(config, draft, password, backup_dir, || Ok(false))
 }
 
+pub fn validate_draft(config: &Config, draft: &Draft) -> Result<()> {
+    ensure!(
+        !draft.title.trim().is_empty() && !draft.title.chars().any(char::is_control),
+        "Title is required and cannot contain control characters"
+    );
+    ensure!(
+        draft.attributes.keys().all(|name| is_attribute_name(name)),
+        "Additional attribute names must be distinct from standard fields"
+    );
+    config.validate()?;
+    let database = config.database.canonicalize()?;
+    let key_file = config
+        .key_file
+        .as_ref()
+        .map(|path| path.canonicalize())
+        .transpose()?;
+    ensure!(
+        draft
+            .attachments
+            .iter()
+            .all(|file| file.path != database && Some(&file.path) != key_file.as_ref()),
+        "Cannot attach the active database or key file"
+    );
+    Ok(())
+}
+
 fn save_guarded(
     config: &Config,
     draft: &Draft,
@@ -565,15 +593,7 @@ fn save_guarded(
         !password.contains(['\n', '\r']),
         "Newlines in master passwords are not supported by KeePassXC CLI"
     );
-    ensure!(
-        !draft.title.trim().is_empty() && !draft.title.chars().any(char::is_control),
-        "Title is required and cannot contain control characters"
-    );
-    ensure!(
-        draft.attributes.keys().all(|name| is_attribute_name(name)),
-        "Additional attribute names must be distinct from standard fields"
-    );
-    config.validate()?;
+    validate_draft(config, draft)?;
     ensure!(
         !gui_check()?,
         "Save and quit KeePassXC/KeePassium, then run kee add again"
@@ -598,18 +618,6 @@ fn save_guarded(
         .context("Another kee process is writing to this database")?;
     let original = fs::read(&database).context("Cannot read database")?;
     let header = header_settings(&original)?;
-    for file in &draft.attachments {
-        ensure!(
-            file.path != database
-                && config
-                    .key_file
-                    .as_ref()
-                    .and_then(|p| p.canonicalize().ok())
-                    .as_ref()
-                    != Some(&file.path),
-            "Cannot attach the active database or key file"
-        );
-    }
     let before = export(config, password)?;
     let work = tempfile::Builder::new()
         .prefix(".kee-")
@@ -677,7 +685,11 @@ fn save_guarded(
         installed == verified_stage,
         "Database saved, but final verification failed. Original files were kept"
     );
-    Ok(Saved { entry_id, backup })
+    Ok(Saved {
+        entry_id,
+        backup,
+        installed_digest: Sha256::digest(&installed),
+    })
 }
 
 pub fn trash_sources(draft: &Draft) -> Vec<String> {

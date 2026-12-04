@@ -90,48 +90,57 @@ fn match_catalog_records_only_metadata_and_preserves_existing_bindings() {
     let dir = tempfile::tempdir().unwrap();
     let config = fixture(&dir.path().join("read.kdbx"), true);
     let before = fs::read(&config.database).unwrap();
-    let entries = read::matching_entries(&config, PASSWORD, "SERVICE dev", "Input").unwrap();
-    assert_eq!(entries.len(), 2);
-    assert_ne!(entries[0].id, entries[1].id);
-    assert!(entries.iter().all(|entry| entry.path == "dev / service"));
-    assert!(
-        read::matching_entries(&config, PASSWORD, "dev", "Missing")
-            .unwrap()
-            .is_empty()
-    );
-
     let path = dir.path().join("catalog.json");
-    let mut selected = binding();
-    selected.entry.clear();
-    selected.entry_uuid = Some(entries[0].id.to_string());
-    read::Catalog::bind(&path, &config, "selected", selected.clone()).unwrap();
-    read::Catalog::bind(&path, &config, "second", selected.clone()).unwrap();
-    assert!(read::Catalog::bind(&path, &config, "selected", selected).is_err());
-    let matches = read::matching_attachment_entries(&config, PASSWORD, "service dev").unwrap();
-    assert_eq!(matches.len(), 2);
-    assert_eq!(matches[0].id, entries[0].id);
-    assert_eq!(matches[0].attachments, ["oversized.bin", "whole.bin"]);
-    let mut attachment = binding();
-    attachment.entry.clear();
-    attachment.entry_uuid = Some(matches[0].id.to_string());
-    attachment.env = None;
-    attachment.attachment = Some(matches[0].attachments[1].clone());
-    read::Catalog::bind(&path, &config, "file", attachment).unwrap();
+    let field = read::BindSource::new(None, Some("API_TOKEN".into()), None).unwrap();
+    let entries = read::match_bindings(&config, PASSWORD, "selected", None, &field).unwrap();
+    assert_eq!(entries.choices.len(), 2);
+    assert_ne!(entries.choices[0].label, entries.choices[1].label);
+    assert!(!entries.automatic);
+    let id = entries.bind(0, &path, &config, "selected").unwrap();
+    assert!(entries.bind(1, &path, &config, "selected").is_err());
+    assert!(read::Catalog::check_alias(&path, &config, "selected").is_err());
+
+    let file = read::BindSource::new(None, None, None).unwrap();
+    let matches = read::match_bindings(&config, PASSWORD, "file", Some(id), &file).unwrap();
+    assert_eq!(matches.choices.len(), 1);
+    assert!(matches.choices[0].label.contains("whole.bin"));
+    assert!(
+        !matches.automatic,
+        "An oversized sibling still makes the choice ambiguous"
+    );
+    let exact = read::BindSource::new(None, None, Some("whole.bin".into())).unwrap();
+    let verified = read::match_bindings(&config, PASSWORD, "file", Some(id), &exact).unwrap();
+    assert!(verified.automatic);
+    verified.bind(0, &path, &config, "file").unwrap();
+    for name in ["absent.bin", "oversized.bin"] {
+        let invalid = read::BindSource::new(None, None, Some(name.into())).unwrap();
+        assert!(read::match_bindings(&config, PASSWORD, "other", Some(id), &invalid).is_err());
+    }
     let catalog = read::Catalog::load(&path).unwrap();
-    assert_eq!(catalog.secrets.len(), 3);
+    assert_eq!(catalog.secrets.len(), 2);
     let files = vec![("file".into(), catalog.secrets["file"].clone())];
     let payload = read::selected_values(&config, &files, false, PASSWORD).unwrap();
     assert_eq!(payload[0].as_slice(), &[0, 1, 2, 255]);
-    assert_eq!(
-        catalog.secrets["selected"].entry_uuid,
-        Some(entries[0].id.to_string())
-    );
+    assert_eq!(catalog.secrets["selected"].entry_uuid, Some(id.to_string()));
     assert!(
         !fs::read_to_string(path)
             .unwrap()
             .contains("multiline-value")
     );
     assert_eq!(fs::read(&config.database).unwrap(), before);
+}
+
+#[test]
+fn match_refuses_a_stale_picker_before_catalog_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = fixture(&dir.path().join("read.kdbx"), false);
+    let target = read::BindSource::new(None, Some("API_TOKEN".into()), None).unwrap();
+    let matches = read::match_bindings(&config, PASSWORD, "selected", None, &target).unwrap();
+    let catalog = dir.path().join("catalog.json");
+    fs::write(&config.database, "changed after the picker opened").unwrap();
+    let error = matches.bind(0, &catalog, &config, "selected").unwrap_err();
+    assert!(error.to_string().contains("Database changed"));
+    assert!(!catalog.exists());
 }
 
 #[test]

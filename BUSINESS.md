@@ -10,25 +10,24 @@ verified encrypted entry; read delivers a selected value without printing it.
 ## Flow and concepts
 
 Choose `--scope life` for personal capture or `--scope tech` for developer
-credentials. Each label maps to a configured database path. An add asks for a
-title and optional username, URL and entry password. The overview lists the
-destination of each filled field and attachment without revealing its value.
-Actions add protected named attributes, whole attachments and notes to the
-same draft, then return to the overview. The owner can edit draft fields,
-replace protected values and remove individual attributes or attachments.
+credentials. Each label maps to a configured database path. One editable draft
+combines capture and review. A title can go straight to Save. Tab visits the
+optional username, URL and entry password. The draft shows the destination,
+KeePass field names and a summary of pending changes. Optional actions add
+protected named attributes, whole attachments and notes, then return to the
+draft. The owner can edit fields and remove individual attributes or attachments.
 Removing an attachment from the draft keeps its source file in place.
-The capture, review and unlock screens share a database header, left margin
-and section spacing. The overview gives direct keys for adding attributes
-and files, and displays the full save destination.
 Each add has a new UUID. Root-level `_inbox` is the capture destination and
 subsequent organization belongs to the KeePass UI.
 There is no filesystem bucket, watcher, automatic parser or daemon.
 
-Choose Save entry in the overview, quit the GUI, authenticate locally, then
-verify and commit the encrypted stage. Originals stay in place by default.
+Save waits for a closed KeePass GUI if necessary, asks for one local unlock,
+then verifies and commits the encrypted stage. Originals stay in place by default.
 `--trash-originals` opts in to moving unchanged originals to Trash after
 verification. Cleanup failure leaves those originals in place and the entry
-remains saved.
+remains saved. An optional `--bind` records the verified source's UUID after
+save and checks the installed database version under the catalog lock. See the
+[human and script workflows](business/workflows.md).
 
 ## Invariants
 
@@ -49,14 +48,15 @@ remains saved.
 | --- | --- | --- |
 | `_inbox` | User-chosen root-level capture group. | Existing/new group round trips. |
 | `Input`, protected | Default lookup field for existing access bindings. Use this name when adding an attribute for those consumers. | Exact value and protection read-back. |
-| 4 capture steps | Name, username, URL and entry password lead to the overview. The owner chooses any further additions and when to save. | Terminal interaction and mixed entry read-back. |
+| One draft | Review and correct the entry in place. Open a separate editor for an optional addition. Save starts one local unlock. | Terminal interaction and mixed entry read-back. |
 | Apple Silicon macOS | Initial host and native Trash target; Intel builds deferred. | Host build and installed binary. |
 | KDBX4 | Initial supported format; preserve native version and KDF. | Header verification before commit. |
 | 2 UUIDv4 values | Independent ephemeral delta key, about 244 random bits; never the master password. | Native delta merge. |
 
 ## Code map
 
-`src/main.rs` owns the dialogue; `input.rs` owns attachment paths and source
+`src/main.rs` owns command dispatch. `draft.rs` owns the capture UI and
+`ui.rs` shares terminal interaction and layout. `input.rs` owns attachment paths and source
 identity; `vault.rs` owns merge, preservation, backup, commit and Trash;
 `config.rs` owns the Kee home and its database and release settings; `read.rs` owns the separate dev
 catalog, selected-value delivery and native Terminal unlock IPC. `business/read.md`

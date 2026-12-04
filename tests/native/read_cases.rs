@@ -6,7 +6,9 @@ use keepass::{Database, DatabaseKey, config::KdfConfig, db::Value};
 use std::{
     fs::{self, File},
     path::Path,
+    time::Instant,
 };
+use zeroize::Zeroizing;
 
 const PASSWORD: &str = "synthetic-read-only-master";
 
@@ -83,6 +85,52 @@ fn native_read_refuses_duplicate_missing_field_and_wrong_master() {
     assert!(read::value(&config, &attachment, PASSWORD).is_err());
     attachment.attachment = Some("oversized.bin".into());
     assert!(read::value(&config, &attachment, PASSWORD).is_err());
+}
+
+#[test]
+fn interactive_read_retries_an_incorrect_password_for_single_and_batch_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = fixture(&dir.path().join("single.kdbx"), false);
+    let first = ("first".into(), binding());
+    let mut second = binding();
+    second.env = Some("SECOND_API_TOKEN".into());
+    for selection in [vec![first.clone()], vec![first, ("second".into(), second)]] {
+        let mut passwords = ["wrong", PASSWORD].into_iter();
+        let values = read::read_with_password_retry(&config, &selection, false, None, || {
+            Ok(Zeroizing::new(passwords.next().unwrap().into()))
+        })
+        .unwrap();
+        assert!(passwords.next().is_none());
+        assert_eq!(values.len(), selection.len());
+        assert_eq!(&*values[0], b"synthetic\nmultiline-value\n");
+    }
+}
+
+#[test]
+fn interactive_read_stops_on_a_missing_entry_or_expired_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = fixture(&dir.path().join("single.kdbx"), false);
+    let mut missing = binding();
+    missing.entry = "dev/missing".into();
+    let mut other = binding();
+    other.env = Some("OTHER_API_TOKEN".into());
+    let selection = vec![("missing".into(), missing), ("other".into(), other)];
+    let mut prompts = 0;
+    let error = read::read_with_password_retry(&config, &selection, false, None, || {
+        prompts += 1;
+        assert_eq!(prompts, 1);
+        Ok(Zeroizing::new(PASSWORD.into()))
+    })
+    .unwrap_err();
+    assert_eq!(prompts, 1);
+    assert!(error.to_string().contains("Cannot resolve alias"));
+
+    let error =
+        read::read_with_password_retry(&config, &selection, false, Some(Instant::now()), || {
+            panic!("An expired request must not prompt for a password")
+        })
+        .unwrap_err();
+    assert!(error.to_string().contains("timed out"));
 }
 
 #[test]

@@ -350,12 +350,12 @@ fn run() -> Result<()> {
                     consumer,
                     Duration::from_secs(timeout_seconds),
                 )?
-            } else {
-                if !password_stdin {
-                    read::show_unlock(&config, &selection, identify, consumer.as_deref());
-                }
-                let password = read::prompt(password_stdin)?;
+            } else if password_stdin {
+                let password = read::prompt(true)?;
                 read::selected_values(&config, &selection, identify, &password)?
+            } else {
+                read::show_unlock(&config, &selection, identify, consumer.as_deref());
+                read::interactive_values(&config, &selection, identify)?
             };
             if identify {
                 let id = uuid::Uuid::parse_str(std::str::from_utf8(&data[0])?)
@@ -395,8 +395,7 @@ fn run() -> Result<()> {
             let data = if terminal {
                 read::terminal_values(config, selection, false, None, Duration::from_secs(300))?
             } else {
-                let password = read::prompt(false)?;
-                read::selected_values(&config, &selection, false, &password)?
+                read::interactive_values(&config, &selection, false)?
             };
             destination.install(&data[0])?;
             println!(

@@ -58,10 +58,13 @@ separate operations. Add `--terminal` when the caller has no controlling TTY.
   fail and suggest `--terminal`. There is no echoing fallback.
 - `--terminal` opens the same installed kee as a helper in native Terminal. It
   displays the database, aliases, locators, delivery channel and consumer
-  executable name before one hidden password prompt.
+  executable name before the hidden password prompt.
   The helper receives path-only metadata and returns only the selected values
   over a private Unix socket, never the master. Unique request identifiers let
   tests select the correct window without touching unrelated tabs.
+- Interactive credential reads retry an incorrect database password in the same
+  terminal. A separate Terminal request shares its original wait budget across
+  attempts. Lookup failures after a valid unlock stop delivery with the cause.
 - Explicit `--password-stdin` accepts one line from a private pipe and rejects a
   TTY before reading. For `match`, it requires a UUID and either the exact field
   or filename. For `read`, one or more catalog aliases supply the selection.

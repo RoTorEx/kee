@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Prompt again in the same Terminal after an incorrect password during an
+  interactive credential read.
+
 ## [0.2.4] - 2026-12-04
 
 

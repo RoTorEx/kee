@@ -9,6 +9,7 @@ use fs2::FileExt;
 use keepass::{
     Database, DatabaseKey,
     db::{EntryId, EntryRef},
+    error::{DatabaseKeyError, DatabaseOpenError},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -660,9 +661,19 @@ fn open_database(
             .with_keyfile(&mut File::open(path)?)
             .map_err(|_| anyhow::anyhow!("Cannot read key file"))?;
     }
-    let database = Database::open(&mut bytes.as_slice(), key)
-        .map_err(|_| anyhow::anyhow!("Cannot open database with the supplied unlock factors"))?;
+    let database = Database::open(&mut bytes.as_slice(), key).map_err(|error| match error {
+        DatabaseOpenError::Key(error @ DatabaseKeyError::IncorrectKey) => anyhow::Error::new(error)
+            .context("Cannot open database with the supplied unlock factors"),
+        _ => anyhow::anyhow!("Cannot open database with the supplied unlock factors"),
+    })?;
     Ok((database, digest))
+}
+
+fn incorrect_unlock_factors(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<DatabaseKeyError>(),
+        Some(DatabaseKeyError::IncorrectKey)
+    )
 }
 
 fn validate_value(binding: &Binding, value: &[u8]) -> Result<()> {
@@ -729,6 +740,48 @@ pub fn selected_values(
     Ok(values)
 }
 
+pub fn interactive_values(
+    config: &Config,
+    selection: &Selection,
+    identify: bool,
+) -> Result<Values> {
+    read_with_password_retry(config, selection, identify, None, || prompt(false))
+}
+
+pub(crate) fn read_with_password_retry(
+    config: &Config,
+    selection: &Selection,
+    identify: bool,
+    deadline: Option<Instant>,
+    mut request_password: impl FnMut() -> Result<Zeroizing<String>>,
+) -> Result<Values> {
+    let within_deadline = || deadline.is_none_or(|deadline| Instant::now() < deadline);
+    loop {
+        ensure!(
+            within_deadline(),
+            "Local unlock timed out; no value delivered"
+        );
+        let result = {
+            let password = request_password()?;
+            ensure!(
+                within_deadline(),
+                "Local unlock timed out; no value delivered"
+            );
+            selected_values(config, selection, identify, &password)
+        };
+        ensure!(
+            within_deadline(),
+            "Local unlock timed out; no value delivered"
+        );
+        match result {
+            Err(error) if incorrect_unlock_factors(&error) => {
+                crate::ui::line("The password or key file did not unlock the database. Try again.");
+            }
+            result => return result,
+        }
+    }
+}
+
 pub fn disable_core_dumps() -> Result<()> {
     let limit = libc::rlimit {
         rlim_cur: 0,
@@ -790,7 +843,7 @@ pub fn prompt(stdin_password: bool) -> Result<Zeroizing<String>> {
 pub fn value(config: &Config, binding: &Binding, password: &str) -> Result<Zeroizing<Vec<u8>>> {
     config.validate()?;
     let before = Sha256::digest(fs::read(&config.database)?);
-    let listing = vault::native(
+    let listing = match vault::native(
         config,
         "ls",
         &[
@@ -799,7 +852,19 @@ pub fn value(config: &Config, binding: &Binding, password: &str) -> Result<Zeroi
             config.database.as_os_str(),
         ],
         password,
-    )?;
+    ) {
+        Ok(listing) => listing,
+        Err(error) => {
+            // KeePassXC does not distinguish an incorrect key from other failures
+            // by exit status. Check the key only after a failed native lookup.
+            if let Err(unlock_error) = open_database(config, password)
+                && incorrect_unlock_factors(&unlock_error)
+            {
+                return Err(unlock_error);
+            }
+            return Err(error);
+        }
+    };
     let listing = std::str::from_utf8(&listing).context("Invalid native entry listing")?;
     ensure!(
         listing
@@ -847,6 +912,8 @@ struct Request {
     identify: bool,
     #[serde(default)]
     consumer: Option<String>,
+    #[serde(default)]
+    remaining: Option<Duration>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -947,11 +1014,12 @@ pub fn terminal_values(
     // On macOS an accepted socket inherits the listener's nonblocking flag.
     // The password reply must wait for the user, not fail immediately with EAGAIN.
     stream.set_nonblocking(false)?;
-    stream.set_read_timeout(Some(
-        deadline
-            .saturating_duration_since(Instant::now())
-            .max(Duration::from_millis(1)),
-    ))?;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    ensure!(
+        !remaining.is_zero(),
+        "Local unlock timed out; no command started"
+    );
+    stream.set_read_timeout(Some(remaining))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
     send(
         &mut stream,
@@ -960,6 +1028,7 @@ pub fn terminal_values(
             selection,
             identify,
             consumer,
+            remaining: Some(remaining),
         },
     )?;
     let mut reply: Reply = receive(&mut stream)?;
@@ -1009,6 +1078,14 @@ pub fn unlock_helper(socket: &Path) -> Result<()> {
         UnixStream::connect(socket).context("Unlock request expired or is unavailable")?;
     stream.set_read_timeout(Some(Duration::from_secs(300)))?;
     let request: Request = receive(&mut stream)?;
+    let deadline = request
+        .remaining
+        .map(|remaining| {
+            Instant::now()
+                .checked_add(remaining)
+                .context("Invalid unlock timeout")
+        })
+        .transpose()?;
     show_unlock(
         &request.config,
         &request.selection,
@@ -1023,14 +1100,13 @@ pub fn unlock_helper(socket: &Path) -> Result<()> {
             .unwrap_or_default()
             .to_string_lossy()
     ));
-    let result = prompt(false).and_then(|password| {
-        selected_values(
-            &request.config,
-            &request.selection,
-            request.identify,
-            &password,
-        )
-    });
+    let result = read_with_password_retry(
+        &request.config,
+        &request.selection,
+        request.identify,
+        deadline,
+        || prompt(false),
+    );
     match result {
         Ok(data) => {
             let reply = Reply {

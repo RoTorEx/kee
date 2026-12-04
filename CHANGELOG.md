@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-04
+
+
 - Collect the title, username, URL and optional entry password before showing
   an overview. Add notes, protected named attributes and multiple whole
   attachments from the overview.

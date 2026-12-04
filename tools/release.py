@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Interactive local release; publication remains an explicit separate command."""
 import datetime
+import os
 import re
 import subprocess
 import sys
@@ -15,64 +16,104 @@ def run(*args, capture=False):
                           stdout=subprocess.PIPE if capture else None).stdout
 
 
+def version_order(version):
+    number = r"(0|[1-9][0-9]*)"
+    match = re.fullmatch(rf"{number}\.{number}\.{number}(?:-(alpha|beta|rc)\.{number})?", version)
+    if not match:
+        raise ValueError("Use MAJOR.MINOR.PATCH with an optional alpha, beta or rc suffix")
+    major, minor, patch, channel, sequence = match.groups()
+    return int(major), int(minor), int(patch), ("alpha", "beta", "rc", None).index(channel), int(sequence or 0)
+
+
 def validate_version(version, current):
-    pattern = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
-    if not re.fullmatch(pattern, version):
-        raise ValueError("Use an exact MAJOR.MINOR.PATCH version")
-    if tuple(map(int, version.split('.'))) <= tuple(map(int, current.split('.'))):
+    if version_order(version) <= version_order(current):
         raise ValueError("The release must be newer than the current version")
 
 
 def changelog_release(text, version, date):
     marker = "## [Unreleased]"
-    if text.count(marker) != 1:
-        raise ValueError("Expected one Unreleased section")
+    first = re.search(r"^## .+", text, re.M)
+    if not first or first[0] != marker or text.count(marker) != 1:
+        raise ValueError("Expected Unreleased as the first release section")
     prefix, body = text.split(marker, 1)
     section, separator, older = body.partition("\n## [")
-    if not section.strip():
+    notes = re.sub(r"<!--.*?-->", "", section, flags=re.S)
+    if not any(line.strip() and not line.lstrip().startswith("#")
+               and not re.match(r"^\s*\[[^]]+\]:", line) for line in notes.splitlines()):
         raise ValueError("Describe the release in CHANGELOG.md first")
     return (prefix + marker + "\n\n## [" + version + "] - " + date + "\n"
             + section + separator + older)
 
 
+def release_version():
+    return re.search(r'^version = "([^"]+)"', (ROOT / "Cargo.toml").read_text(), re.M).group(1)
+
+
+def require_clean_main():
+    if run("git", "branch", "--show-current", capture=True).strip() != "main":
+        raise ValueError("Release requires main")
+    if run("git", "status", "--porcelain", capture=True).strip():
+        raise ValueError("Release requires a clean checkout")
+
+
 def main():
     if len(sys.argv) == 2 and sys.argv[1] == "push":
-        tag = run("git", "describe", "--exact-match", "--tags", "HEAD", capture=True).strip()
-        if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
-            raise ValueError("HEAD is not a release tag")
+        require_clean_main()
         upstream = run("git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}", capture=True).strip()
         if upstream != "origin/main":
             raise ValueError("Expected the personal origin/main upstream")
-        tag_ref = "refs/tags/" + tag
-        run("git", "push", "--atomic", "--no-follow-tags", "origin", "HEAD:refs/heads/main", f"{tag_ref}:{tag_ref}")
+        version = release_version()
+        version_order(version)
+        tag_ref = "refs/tags/v" + version
+        if run("git", "cat-file", "-t", tag_ref, capture=True).strip() != "tag":
+            raise ValueError(f"{tag_ref} must be annotated")
+        head = run("git", "rev-parse", "HEAD", capture=True).strip()
+        if run("git", "rev-parse", tag_ref + "^{commit}", capture=True).strip() != head:
+            raise ValueError(f"{tag_ref} must identify HEAD")
+        run("git", "push", "--atomic", "--no-follow-tags", "origin",
+            "refs/heads/main:refs/heads/main", f"{tag_ref}:{tag_ref}")
         return
     if len(sys.argv) != 1:
         raise ValueError("Run make release, or make release-push")
-    if not sys.stdin.isatty():
-        raise ValueError("Run make release in an interactive terminal")
-    if run("git", "status", "--porcelain", capture=True).strip():
-        raise ValueError("Commit the completed work before releasing")
+    require_clean_main()
+    run("git", "fetch", "--no-tags", "origin", "refs/heads/main")
+    if run("git", "rev-parse", "HEAD", capture=True) != run("git", "rev-parse", "FETCH_HEAD", capture=True):
+        raise ValueError("Synchronize main with origin/main first")
     cargo = ROOT / "Cargo.toml"
-    current = re.search(r'^version = "([^"]+)"', cargo.read_text(), re.M).group(1)
-    version = input("Release version (MAJOR.MINOR.PATCH): ").strip()
+    current = release_version()
+    version = os.environ.get("VERSION", "").strip()
+    if not version:
+        if not sys.stdin.isatty():
+            raise ValueError("Set VERSION for a non-interactive release")
+        version = input("Release version (MAJOR.MINOR.PATCH with optional alpha, beta or rc suffix): ").strip()
     validate_version(version, current)
     tag = "v" + version
+    tag_ref = "refs/tags/" + tag
     if run("git", "tag", "--list", tag, capture=True).strip():
         raise ValueError("Release tag already exists")
+    remote = subprocess.run(
+        ["git", "ls-remote", "--exit-code", "--refs", "--tags", "origin", tag_ref],
+        cwd=ROOT, capture_output=True, text=True,
+    )
+    if remote.returncode == 0:
+        raise ValueError("Release tag already exists on origin")
+    if remote.returncode != 2:
+        raise ValueError("Could not verify the release tag is absent from origin")
     changelog = ROOT / "CHANGELOG.md"
     updated = changelog_release(changelog.read_text(), version,
                                 datetime.datetime.now(ZoneInfo("Europe/Warsaw")).date().isoformat())
-    run("make", "check")
-    cargo.write_text(cargo.read_text().replace('version = "' + current + '"', 'version = "' + version + '"', 1))
     lock = ROOT / "Cargo.lock"
+    lock_text = lock.read_text()
     old = 'name = "kee"\nversion = "' + current + '"'
-    if lock.read_text().count(old) != 1:
+    if lock_text.count(old) != 1:
         raise ValueError("Cannot identify kee in Cargo.lock")
-    lock.write_text(lock.read_text().replace(old, 'name = "kee"\nversion = "' + version + '"', 1))
+    cargo.write_text(cargo.read_text().replace('version = "' + current + '"', 'version = "' + version + '"', 1))
+    lock.write_text(lock_text.replace(old, 'name = "kee"\nversion = "' + version + '"', 1))
     changelog.write_text(updated)
-    run("cargo", "metadata", "--locked", "--offline", "--no-deps", "--format-version", "1", capture=True)
+    run("make", "check")
     run("git", "add", "Cargo.toml", "Cargo.lock", "CHANGELOG.md")
-    run("git", "commit", "-m", "chore(release): " + version)
+    run("git", "diff", "--cached", "--check")
+    run("git", "commit", "-m", "chore(release): " + version, "--", "Cargo.toml", "Cargo.lock", "CHANGELOG.md")
     run("git", "tag", "-a", tag, "-m", "kee " + version)
     print("Created " + tag + ". Next: make release-push, then make publish.")
 

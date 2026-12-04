@@ -109,8 +109,12 @@ kee add --scope life
 
 Kee stores its executable under `bin/kee` in the Kee home, linked from
 `~/.local/bin/kee`. It reuses an existing `~/.toolbelt/kee` directory and otherwise
-uses `~/.kee`. Set `KEE_HOME` to an absolute path for a different root. Keep
-`~/.local/bin` on PATH.
+uses `~/.kee`. Use `make install-local INSTALL_DIR=/absolute/path` or
+`tools/delivery.py install --dir /absolute/path` to choose another home.
+`--dir` takes precedence over `KEE_INSTALL_DIR`. For a separate copy beside an
+existing launcher, use `--no-path-update` or `make install-local NO_PATH_UPDATE=1`.
+The installed executable finds its marked home through the symlink.
+`KEE_HOME` explicitly selects the runtime home. Keep `~/.local/bin` on PATH.
 
 `config.json` in the Kee home stores database, key file and KeePassXC paths.
 Keep all passwords out of this file. Set up each scope explicitly, including

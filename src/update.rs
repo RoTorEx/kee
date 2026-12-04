@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
+    path::Path,
     process::{Command, Stdio},
 };
 
@@ -22,15 +23,19 @@ fn gh(args: &[&str]) -> Result<Vec<u8>> {
 
 pub fn run() -> Result<()> {
     ensure!(
-        std::env::consts::ARCH == "aarch64",
+        std::env::consts::OS == "macos" && std::env::consts::ARCH == "aarch64",
         "This release supports Apple Silicon Macs"
     );
     let root = config::state_dir()?;
     let install = root.join("bin/kee");
-    ensure!(
-        std::env::current_exe()?.canonicalize()? == install.canonicalize()?,
-        "Run the installed Kee binary to update, or use make install-local"
-    );
+    if std::env::var_os("KEE_HOME").is_none_or(|value| value.is_empty()) {
+        ensure!(
+            std::env::current_exe()?.canonicalize()? == install.canonicalize()?,
+            "Run the installed Kee binary to update, or use make install-local"
+        );
+    }
+    let current =
+        binary_version(&install).context("Cannot inspect the selected Kee installation")?;
     let repo = config::release_repo()?;
     let endpoint = format!("repos/{repo}/releases/latest");
     let json: serde_json::Value = serde_json::from_slice(&gh(&["api", &endpoint])?)?;
@@ -39,18 +44,22 @@ pub fn run() -> Result<()> {
         .context("Release has no version")?;
     let version = tag.strip_prefix('v').context("Invalid release tag")?;
     ensure!(
-        version.split('.').count() == 3
-            && version
-                .split('.')
-                .all(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())),
+        json["prerelease"].as_bool() == Some(false)
+            && version.split('.').count() == 3
+            && version.split('.').all(|s| !s.is_empty()
+                && (s.len() == 1 || !s.starts_with('0'))
+                && s.bytes().all(|c| c.is_ascii_digit())),
         "Invalid release version"
     );
-    if version == env!("CARGO_PKG_VERSION") {
+    if current == format!("kee {version}") {
         println!("kee {version} is current.");
         return Ok(());
     }
     let archive = format!("kee_{version}_aarch64-apple-darwin.tar.gz");
-    let dir = tempfile::tempdir_in(&root)?;
+    let bin_dir = install
+        .parent()
+        .context("Cannot locate Kee's bin directory")?;
+    let dir = tempfile::tempdir_in(bin_dir)?;
     gh(&[
         "release",
         "download",
@@ -94,13 +103,20 @@ pub fn run() -> Result<()> {
         "Invalid release binary"
     );
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o755))?;
-    let output = Command::new(&binary).arg("--version").output()?;
     ensure!(
-        output.status.success()
-            && String::from_utf8_lossy(&output.stdout).trim() == format!("kee {version}"),
+        binary_version(&binary)? == format!("kee {version}"),
         "Release binary version mismatch"
     );
     fs::rename(binary, install)?;
     println!("Updated kee to {version}.");
     Ok(())
+}
+
+fn binary_version(binary: &Path) -> Result<String> {
+    let output = Command::new(binary)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output()?;
+    ensure!(output.status.success(), "Kee failed its version check");
+    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
 }

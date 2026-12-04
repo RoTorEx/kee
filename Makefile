@@ -27,7 +27,7 @@ run:
 	cargo run --locked -- add $(if $(SCOPE),--scope $(SCOPE))
 
 install-local: build
-	python3 tools/delivery.py install
+	python3 tools/delivery.py install $(if $(INSTALL_DIR),--dir "$(INSTALL_DIR)") $(if $(NO_PATH_UPDATE),--no-path-update)
 
 release:
 	python3 tools/release.py

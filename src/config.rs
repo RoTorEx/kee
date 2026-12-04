@@ -72,17 +72,30 @@ pub fn home() -> Result<PathBuf> {
 }
 
 pub fn state_dir() -> Result<PathBuf> {
-    if let Some(path) = std::env::var_os("KEE_HOME") {
+    if let Some(path) = std::env::var_os("KEE_HOME").filter(|path| !path.is_empty()) {
         let path = PathBuf::from(path);
         ensure!(path.is_absolute(), "KEE_HOME must be an absolute path");
         return Ok(path);
     }
     let home = home()?;
+    let public = home.join(".kee");
     let toolbelt = home.join(".toolbelt/kee");
+    if let Ok(executable) = std::env::current_exe().and_then(|path| path.canonicalize())
+        && let Some(bin) = executable.parent().filter(|dir| dir.ends_with("bin"))
+        && let Some(root) = bin.parent()
+        && (root == public
+            || root == toolbelt
+            || root
+                .join(".kee-install")
+                .symlink_metadata()
+                .is_ok_and(|metadata| metadata.is_file()))
+    {
+        return Ok(root.to_path_buf());
+    }
     if toolbelt.is_dir() {
         return Ok(toolbelt);
     }
-    Ok(home.join(".kee"))
+    Ok(public)
 }
 
 pub fn private_dir(path: &std::path::Path) -> Result<()> {

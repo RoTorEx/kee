@@ -24,7 +24,9 @@ class ReleaseTests(unittest.TestCase):
 
     def test_exact_increasing_version(self):
         release.validate_version("0.1.0", "0.0.0")
-        for version in ("v0.1.0", "0.01.0", "0.1", "0.0.0", "0.1.0;id"):
+        release.validate_version("0.1.0-rc.10", "0.1.0-rc.2")
+        release.validate_version("0.1.0", "0.1.0-rc.10")
+        for version in ("v0.1.0", "0.01.0", "0.1", "0.0.0", "0.1.0;id", "0.1.0-rc.01"):
             with self.assertRaises(ValueError):
                 release.validate_version(version, "0.0.0")
 

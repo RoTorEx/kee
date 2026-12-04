@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Mark public and custom Kee homes and keep each installation's database references and updater together.
+- Require the reviewed annotated tag and validate the stable or prerelease assets and GitHub Latest after publishing.
+
 - Use consistent terminal layouts for capture, review, alias selection and
   unlock. Open the attribute or attachment prompt with `A` or `F` in the overview.
 - Pick a whole attachment for stdin delivery with `kee match --attachment`.

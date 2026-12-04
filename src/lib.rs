@@ -1,6 +1,7 @@
 pub mod config;
 pub mod input;
 pub mod read;
+pub mod ui;
 pub mod vault;
 
 #[cfg(test)]

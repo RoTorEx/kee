@@ -14,6 +14,11 @@ from pathlib import Path
 
 class DialogueTests(unittest.TestCase):
     def test_overview_keeps_mixed_draft_private_until_save(self):
+        for columns in (46, 80):
+            with self.subTest(columns=columns):
+                self.exercise_overview(columns)
+
+    def exercise_overview(self, columns):
         build = Path(os.environ.get("CARGO_TARGET_DIR", Path.home() / "construction_side/kee/target"))
         binary = build / "debug/kee"
         self.assertTrue(binary.is_file(), "Run cargo test before the dialogue checks")
@@ -31,7 +36,7 @@ class DialogueTests(unittest.TestCase):
             transcript = bytearray()
             reaped = False
             try:
-                fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+                fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, columns, 0, 0))
 
                 def until(marker, start=0):
                     deadline = time.monotonic() + 8
@@ -69,11 +74,20 @@ class DialogueTests(unittest.TestCase):
                 os.write(fd, b"\x7f")
                 until(b"**", start)
                 os.write(fd, b"\x15\r")
-                until(b"Cancel")
+                until(b"Entry overview")
+                until("Enter Select · Esc Cancel".encode())
                 self.assertIn(b"Entry overview", transcript)
+                self.assertIn(b"[A] Add additional attribute", transcript)
+                self.assertIn(b"[F] Add attachments", transcript)
                 self.assertNotIn(b"Database password", transcript)
                 self.assertNotIn(b"Remove attribute", transcript)
                 self.assertNotIn(b"Remove attachment", transcript)
+
+                start = len(transcript)
+                os.write(fd, b"f")
+                until("Attachments ›".encode(), start)
+                overview = return_to_overview(b"\x1b")
+                self.assertNotIn(b"Remove attachment", overview)
 
                 choose(4, b"Edit which field?")
                 choose(1, b"Edit name")
@@ -103,21 +117,25 @@ class DialogueTests(unittest.TestCase):
                 self.assertIn("Entry password → Password (protected)".encode(), overview)
 
                 for name in (b"API Token", b"Client secret"):
-                    choose(1, b"Attribute name")
+                    start = len(transcript)
+                    os.write(fd, b"a")
+                    until(b"Attribute name", start)
                     start = len(transcript)
                     os.write(fd, name + b"\r")
                     until(b"Protected value", start)
                     start = len(transcript)
                     os.write(fd, b"synthetic-hidden-attribute\r")
-                    until(b"Additional attribute \xe2\x86\x92 " + name, start)
+                    until(name + b" (protected)", start)
                     until(b"Cancel", start)
 
                 for batch in (files[:2], files[2:]):
-                    choose(2, "Attachments ›".encode())
+                    start = len(transcript)
+                    os.write(fd, b"F")
+                    until("Attachments ›".encode(), start)
                     start = len(transcript)
                     paste(" ".join(shlex.quote(str(file)) for file in batch).encode())
                     for file in batch:
-                        until(b"File " + file.name.encode(), start)
+                        until(b"    " + file.name.encode(), start)
                     until(b"Originals stay in place.", start)
                     until(b"Cancel", start)
 
@@ -133,18 +151,18 @@ class DialogueTests(unittest.TestCase):
                 choose(4, b"Edit which field?")
                 choose(5, b"New protected value")
                 overview = return_to_overview(b"synthetic-hidden-replacement\r")
-                self.assertIn("Additional attribute → API Token (protected)".encode(), overview)
+                self.assertIn(b"API Token (protected)", overview)
 
                 choose(5, b"Remove which attribute?")
                 overview = return_to_overview(b"jj\r")
                 self.assertIn(b"API Token", overview)
                 self.assertNotIn(b"Client secret", overview)
 
-                choose(6, b"Remove which attachment from the draft?")
+                choose(6, b"Choose attachment to remove")
                 overview = return_to_overview(b"\r")
                 self.assertIn(b"second.env", overview)
 
-                choose(6, b"Remove which attachment from the draft?")
+                choose(6, b"Choose attachment to remove")
                 overview = return_to_overview(b"jj\r")
                 self.assertNotIn(b"second.env", overview)
                 for file in (files[0], files[2]):

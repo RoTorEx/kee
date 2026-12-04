@@ -255,10 +255,8 @@ impl Catalog {
         for (name, binding) in &self.secrets {
             println!("\n{name} · {}", binding.description);
             println!("  Entry {}", binding.locator());
-            if let Some(attachment) = &binding.attachment {
-                println!("  Attachment {attachment} → stdin");
-            } else if let Some(env) = &binding.env {
-                println!("  Field {} → env {env}", binding.field);
+            if let Some(delivery) = binding.delivery() {
+                println!("  {delivery}");
             }
         }
     }
@@ -267,6 +265,16 @@ impl Catalog {
 impl Binding {
     fn locator(&self) -> &str {
         self.entry_uuid.as_deref().unwrap_or(&self.entry)
+    }
+
+    fn delivery(&self) -> Option<String> {
+        if let Some(attachment) = &self.attachment {
+            Some(format!("Attachment {attachment} → stdin"))
+        } else {
+            self.env
+                .as_ref()
+                .map(|env| format!("Field {} → env {env}", self.field))
+        }
     }
 }
 
@@ -365,6 +373,7 @@ fn is_recycled(database: &Database, entry: &EntryRef<'_>) -> bool {
 pub struct EntryMatch {
     pub id: Uuid,
     pub path: String,
+    pub attachments: Vec<String>,
 }
 
 pub fn matching_entries(
@@ -373,11 +382,30 @@ pub fn matching_entries(
     query: &str,
     field: &str,
 ) -> Result<Vec<EntryMatch>> {
+    find_entries(config, password, query, Some(field))
+}
+
+pub fn matching_attachment_entries(
+    config: &Config,
+    password: &str,
+    query: &str,
+) -> Result<Vec<EntryMatch>> {
+    find_entries(config, password, query, None)
+}
+
+fn find_entries(
+    config: &Config,
+    password: &str,
+    query: &str,
+    field: Option<&str>,
+) -> Result<Vec<EntryMatch>> {
     let (database, before) = open_database(config, password)?;
     let query = query.to_lowercase();
     let mut matches = Vec::new();
     for entry in database.iter_all_entries() {
-        if !entry.fields.contains_key(field) || is_recycled(&database, &entry) {
+        if field.is_some_and(|field| !entry.fields.contains_key(field))
+            || is_recycled(&database, &entry)
+        {
             continue;
         }
         let mut parts = vec![entry.get_title().unwrap_or("(untitled)").to_owned()];
@@ -394,12 +422,30 @@ pub fn matching_entries(
             .split_whitespace()
             .all(|word| searchable.contains(word))
         {
+            let mut attachments = Vec::new();
+            if field.is_none() {
+                attachments.extend(
+                    entry
+                        .attachments_named()
+                        .map(|(name, _)| name)
+                        .filter(|name| {
+                            !name.trim().is_empty() && !name.chars().any(char::is_control)
+                        })
+                        .map(str::to_owned),
+                );
+                if attachments.is_empty() {
+                    continue;
+                }
+                attachments.sort();
+                attachments.dedup();
+            }
             matches.push(EntryMatch {
                 id: entry.id().uuid(),
                 path: path
                     .chars()
                     .map(|ch| if ch.is_control() { ' ' } else { ch })
                     .collect(),
+                attachments,
             });
         }
     }
@@ -534,9 +580,9 @@ pub fn prompt(stdin_password: bool) -> Result<Zeroizing<String>> {
             io::stdin().is_terminal() && io::stderr().is_terminal(),
             "Use --terminal for a separate local password window; no hidden input is available here"
         );
-        Zeroizing::new(rpassword::prompt_password(
-            "  Dev database password (hidden) › ",
-        )?)
+        Zeroizing::new(rpassword::prompt_password(crate::ui::prompt(
+            "Database password",
+        ))?)
     };
     ensure!(
         !password.is_empty() && !password.contains(['\r', '\n', '\0']),
@@ -736,39 +782,39 @@ pub fn terminal_values(
         .collect())
 }
 
+pub fn show_unlock(config: &Config, selection: &Selection, identify: bool) {
+    crate::ui::screen("Unlock database", &config.database);
+    crate::ui::line(&format!("Database path · {}", config.database.display()));
+    crate::ui::section(if identify {
+        "Identify entry"
+    } else {
+        "Requested credentials"
+    });
+    for (alias, binding) in selection {
+        crate::ui::line(&format!("{alias} · {}", binding.description));
+        crate::ui::line(&format!("Entry · {}", binding.locator()));
+        if let Some(delivery) = binding.delivery() {
+            crate::ui::line(&delivery);
+        }
+    }
+    eprintln!();
+}
+
 pub fn unlock_helper(socket: &Path) -> Result<()> {
     disable_core_dumps()?;
     let mut stream =
         UnixStream::connect(socket).context("Unlock request expired or is unavailable")?;
     stream.set_read_timeout(Some(Duration::from_secs(300)))?;
     let request: Request = receive(&mut stream)?;
-    eprintln!(
+    show_unlock(&request.config, &request.selection, request.identify);
+    crate::ui::line(&format!(
         "Request: {}",
         socket
             .parent()
             .and_then(Path::file_name)
             .unwrap_or_default()
             .to_string_lossy()
-    );
-    let heading = if request.identify {
-        "identify entry"
-    } else if request.selection.len() == 1 {
-        "unlock one dev secret"
-    } else {
-        "unlock selected secrets"
-    };
-    eprintln!(
-        "\nkee · {heading}\nDatabase: {}",
-        request.config.database.display()
-    );
-    for (alias, binding) in &request.selection {
-        eprintln!(
-            "Alias: {alias}\nEntry: {}\nPurpose: {}",
-            binding.locator(),
-            binding.description
-        );
-    }
-    eprintln!();
+    ));
     let result = prompt(false).and_then(|password| {
         selected_values(
             &request.config,
@@ -787,7 +833,8 @@ pub fn unlock_helper(socket: &Path) -> Result<()> {
                     .collect(),
             };
             send(&mut stream, &reply)?;
-            eprintln!("Done. Private delivery complete. You can close this window.");
+            eprintln!();
+            crate::ui::line("Done. Private delivery complete. You can close this window.");
         }
         Err(error) => {
             // All reader errors above are value-free; native stdout/stderr is

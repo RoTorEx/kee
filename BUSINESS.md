@@ -17,6 +17,9 @@ Actions add protected named attributes, whole attachments and notes to the
 same draft, then return to the overview. The owner can edit draft fields,
 replace protected values and remove individual attributes or attachments.
 Removing an attachment from the draft keeps its source file in place.
+The capture, review and unlock screens share a database header, left margin
+and section spacing. The overview gives direct keys for adding attributes
+and files, and displays the full save destination.
 Each add has a new UUID. Root-level `_inbox` is the capture destination and
 subsequent organization belongs to the KeePass UI.
 There is no filesystem bucket, watcher, automatic parser or daemon.

@@ -17,6 +17,8 @@ Enter skips any optional step. The entry overview shows the database, group,
 filled fields and attachment names while keeping values hidden. It offers
 `Save entry`, `Add additional attribute`, `Add attachments`, `Add or edit
 notes`, `Edit field` and `Cancel`. Changes return to the updated overview.
+From the overview, press `A` to add an attribute or `F` to attach files.
+The menus also accept arrow keys, Enter and Esc.
 
 `Edit field` lets you correct the name, username, URL, entry password or a
 protected attribute value. Enter an empty replacement to clear the entry
@@ -70,6 +72,10 @@ operation. A UUID binding survives moving and renaming the record within the
 same database. Keep the requested attribute name exact, for example
 `"field": "API Token"`. Keep the app variable stable, for example
 `"env": "OPENROUTER_API_KEY"`.
+
+Run `kee match --scope tech --attachment NAME` to pick an entry and an
+attachment and save its UUID-based stdin binding. For a text binding, use
+`kee match --scope tech NAME --field "API Token" --env OPENROUTER_API_KEY`.
 
 Select up to eight text aliases for one command. Kee validates and resolves all
 of them before starting the consumer. Whole attachments are delivered one at

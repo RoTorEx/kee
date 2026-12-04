@@ -13,10 +13,11 @@ use crossterm::{
     execute, queue,
     terminal::{Clear, ClearType, disable_raw_mode, enable_raw_mode, size},
 };
-use dialoguer::{Input, Select, theme::ColorfulTheme};
+use dialoguer::Input;
 use kee::{
     config::{self, Config, Scope},
     input, read,
+    ui::{self, KeeTheme},
     vault::{self, Draft},
 };
 use std::{
@@ -92,12 +93,19 @@ enum Commands {
     #[command(name = "match")]
     Match {
         alias: String,
-        /// Exact KeePass attribute name
-        #[arg(long, default_value = "Input")]
-        field: String,
+        /// Exact KeePass attribute name (defaults to Input)
+        #[arg(long, conflicts_with = "attachment")]
+        field: Option<String>,
         /// Environment variable supplied to the consumer
+        #[arg(
+            long,
+            required_unless_present = "attachment",
+            conflicts_with = "attachment"
+        )]
+        env: Option<String>,
+        /// Select a whole attachment to deliver to stdin
         #[arg(long)]
-        env: String,
+        attachment: bool,
         /// Metadata-only access catalog (defaults to the scope catalog)
         #[arg(long)]
         catalog: Option<PathBuf>,
@@ -143,7 +151,7 @@ impl Drop for TerminalGuard {
 
 fn render_input(out: &mut impl Write, label: &str, indicator: &str) -> Result<()> {
     let width = size()?.0.saturating_sub(1) as usize;
-    let prompt = format!("  {} {indicator}", style(label).bold());
+    let prompt = format!("{}{indicator}", ui::prompt(label));
     queue!(out, MoveToColumn(0), Clear(ClearType::UntilNewLine))?;
     write!(out, "{}", console::truncate_str(&prompt, width, ""))?;
     out.flush()?;
@@ -196,11 +204,14 @@ fn hidden_input(label: &str) -> Result<Option<Zeroizing<String>>> {
     Ok(accepted.then_some(text))
 }
 
-fn entry_overview(config: &Config, draft: &Draft, trash_originals: bool) -> String {
-    let mut lines = vec![
-        "Entry overview".into(),
-        format!("  {} → _inbox → {}", config.database.display(), draft.title),
-    ];
+fn show_overview(config: &Config, draft: &Draft, trash_originals: bool) {
+    ui::screen("Entry overview", &config.database);
+    ui::line(&draft.title);
+    ui::line(&format!(
+        "Destination · {} → _inbox",
+        config.database.display()
+    ));
+    ui::section("Fields");
     for (field, value, protected) in draft.fields() {
         if field == "UserName" && value.is_empty() {
             continue;
@@ -211,26 +222,33 @@ fn entry_overview(config: &Config, draft: &Draft, trash_originals: bool) -> Stri
             "URL" => "URL",
             "Password" => "Entry password",
             "Notes" => "Notes",
-            _ => "Additional attribute",
+            _ => continue,
         };
         let protection = if protected { " (protected)" } else { "" };
-        lines.push(format!("  {source} → {field}{protection}"));
+        ui::line(&format!("{source} → {field}{protection}"));
     }
-    for file in &draft.attachments {
-        lines.push(format!("  File {} → Attachments", file.name));
+    if !draft.attributes.is_empty() {
+        ui::section("Additional attributes");
+        for name in draft.attributes.keys() {
+            ui::line(&format!("  {name} (protected)"));
+        }
     }
     if !draft.attachments.is_empty() {
-        lines.push(if trash_originals {
-            "  Originals go to Trash after verification.".into()
+        ui::section("Attachments");
+        for file in &draft.attachments {
+            ui::line(&format!("  {}", file.name));
+        }
+        ui::hint(if trash_originals {
+            "Originals go to Trash after verification."
         } else {
-            "  Originals stay in place.".into()
+            "Originals stay in place."
         });
     }
-    lines.join("\n")
+    eprintln!();
 }
 
-fn name_input(theme: &ColorfulTheme, prompt: &str, initial: &str) -> Result<String> {
-    let name: String = Input::with_theme(theme)
+fn name_input(prompt: &str, initial: &str) -> Result<String> {
+    let name: String = Input::with_theme(&KeeTheme)
         .with_prompt(prompt)
         .with_initial_text(initial)
         .report(false)
@@ -245,8 +263,8 @@ fn name_input(theme: &ColorfulTheme, prompt: &str, initial: &str) -> Result<Stri
     Ok(name.trim().to_owned())
 }
 
-fn username_input(theme: &ColorfulTheme, prompt: &str, initial: &str) -> Result<String> {
-    Ok(Input::with_theme(theme)
+fn username_input(prompt: &str, initial: &str) -> Result<String> {
+    Ok(Input::with_theme(&KeeTheme)
         .with_prompt(prompt)
         .with_initial_text(initial)
         .allow_empty(true)
@@ -254,8 +272,8 @@ fn username_input(theme: &ColorfulTheme, prompt: &str, initial: &str) -> Result<
         .interact_text()?)
 }
 
-fn url_input(theme: &ColorfulTheme, prompt: &str, initial: &str) -> Result<String> {
-    let url: String = Input::with_theme(theme)
+fn url_input(prompt: &str, initial: &str) -> Result<String> {
+    let url: String = Input::with_theme(&KeeTheme)
         .with_prompt(prompt)
         .with_initial_text(initial)
         .allow_empty(true)
@@ -272,21 +290,18 @@ fn url_input(theme: &ColorfulTheme, prompt: &str, initial: &str) -> Result<Strin
 }
 
 fn select_draft_item(
-    theme: &ColorfulTheme,
-    prompt: &str,
+    config: &Config,
+    title: &str,
     items: impl IntoIterator<Item = impl ToString>,
 ) -> Result<Option<usize>> {
-    Ok(Select::with_theme(theme)
-        .with_prompt(prompt)
-        .item("Back")
-        .items(items)
-        .default(0)
-        .report(false)
-        .interact_opt()?
-        .and_then(|index| index.checked_sub(1)))
+    ui::screen(title, &config.database);
+    let items: Vec<_> = std::iter::once("Back".to_owned())
+        .chain(items.into_iter().map(|item| item.to_string()))
+        .collect();
+    Ok(ui::select(&items, &[], "Back")?.and_then(|index| index.checked_sub(1)))
 }
 
-fn edit_draft_field(theme: &ColorfulTheme, draft: &mut Draft) -> Result<()> {
+fn edit_draft_field(config: &Config, draft: &mut Draft) -> Result<()> {
     let standard = ["Name", "Username", "URL", "Entry password"];
     let items = standard.into_iter().map(str::to_owned).chain(
         draft
@@ -294,13 +309,13 @@ fn edit_draft_field(theme: &ColorfulTheme, draft: &mut Draft) -> Result<()> {
             .keys()
             .map(|name| format!("Attribute · {name}")),
     );
-    match select_draft_item(theme, "Edit which field?", items)? {
-        Some(0) => draft.title = name_input(theme, "Edit name", &draft.title)?,
-        Some(1) => draft.username = username_input(theme, "Edit username", &draft.username)?,
-        Some(2) => draft.url = url_input(theme, "Edit URL", &draft.url)?,
+    match select_draft_item(config, "Edit which field?", items)? {
+        Some(0) => draft.title = name_input("Edit name", &draft.title)?,
+        Some(1) => draft.username = username_input("Edit username", &draft.username)?,
+        Some(2) => draft.url = url_input("Edit URL", &draft.url)?,
         Some(3) => {
-            eprintln!("  Enter a new password. Enter on an empty field clears it and Esc returns.");
-            if let Some(password) = hidden_input("New entry password ›")? {
+            ui::hint("Enter on an empty field clears the password · Esc Back");
+            if let Some(password) = hidden_input("New entry password")? {
                 draft.password = password;
             }
         }
@@ -310,8 +325,9 @@ fn edit_draft_field(theme: &ColorfulTheme, draft: &mut Draft) -> Result<()> {
                 .iter_mut()
                 .nth(index - standard.len())
                 .context("Selected attribute is unavailable")?;
-            eprintln!("  Attribute · {name}");
-            if let Some(replacement) = hidden_input("New protected value ›")? {
+            ui::line(&format!("Attribute · {name}"));
+            ui::hint("Enter Replace · Esc Back");
+            if let Some(replacement) = hidden_input("New protected value")? {
                 *value = replacement;
             }
         }
@@ -335,34 +351,44 @@ enum ReviewAction {
 fn review(config: &Config, draft: &mut Draft, trash_originals: bool) -> Result<()> {
     use ReviewAction::*;
 
-    let theme = ColorfulTheme::default();
     loop {
         let mut actions = vec![
-            (Save, "Save entry"),
-            (AddAttribute, "Add additional attribute"),
-            (AddFiles, "Add attachments"),
-            (EditNotes, "Add or edit notes"),
-            (EditField, "Edit field"),
+            (Save, "Save entry", None),
+            (AddAttribute, "Add additional attribute", Some('A')),
+            (AddFiles, "Add attachments", Some('F')),
+            (EditNotes, "Add or edit notes", None),
+            (EditField, "Edit field", None),
         ];
         if !draft.attributes.is_empty() {
-            actions.push((RemoveAttribute, "Remove attribute"));
+            actions.push((RemoveAttribute, "Remove attribute", None));
         }
         if !draft.attachments.is_empty() {
-            actions.push((RemoveFile, "Remove attachment"));
+            actions.push((RemoveFile, "Remove attachment", None));
         }
-        actions.push((Cancel, "Cancel"));
-        let action = Select::with_theme(&theme)
-            .with_prompt(entry_overview(config, draft, trash_originals))
-            .items(actions.iter().map(|(_, label)| label))
-            .default(0)
-            .report(false)
-            .interact_opt()?;
+        actions.push((Cancel, "Cancel", None));
+        let labels: Vec<_> = actions
+            .iter()
+            .map(|(_, label, key)| match key {
+                Some(key) => format!("[{key}] {label}"),
+                None => (*label).into(),
+            })
+            .collect();
+        let shortcuts: Vec<_> = actions
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (_, _, key))| key.map(|key| (key, index)))
+            .collect();
+        show_overview(config, draft, trash_originals);
+        let action = ui::select(&labels, &shortcuts, "Cancel")?;
         match action.map(|index| actions[index].0) {
             Some(Save) => return Ok(()),
             Some(AddAttribute) => {
-                let name: String = Input::with_theme(&theme)
-                    .with_prompt("Attribute name · Enter to return")
+                ui::screen("Add additional attribute", &config.database);
+                ui::hint("Enter on an empty name goes back");
+                let name: String = Input::with_theme(&KeeTheme)
+                    .with_prompt("Attribute name")
                     .allow_empty(true)
+                    .report(false)
                     .validate_with(|value: &String| -> Result<(), &str> {
                         let name = value.trim();
                         if name.is_empty()
@@ -377,31 +403,33 @@ fn review(config: &Config, draft: &mut Draft, trash_originals: bool) -> Result<(
                     .interact_text()?;
                 let name = name.trim();
                 if !name.is_empty()
-                    && let Some(value) = hidden_input("Protected value ›")?
+                    && let Some(value) = hidden_input("Protected value")?
                 {
                     draft.attributes.insert(name.into(), value);
                 }
             }
             Some(AddFiles) => {
-                eprintln!(
-                    "  Type paths or drag one or more files. Enter adds them and Esc returns."
-                );
-                if let Some(paths) = hidden_input("Attachments ›")?
+                ui::screen("Add attachments", &config.database);
+                ui::line("Type paths or drag one or more files.");
+                eprintln!();
+                ui::hint("Enter Add · Esc Back");
+                if let Some(paths) = hidden_input("Attachments")?
                     && let Err(error) = input::add_attachments(&mut draft.attachments, &paths)
                 {
-                    eprintln!("  {} {error}", style("!").yellow());
+                    ui::line(&format!("! {error}"));
                 }
             }
             Some(EditNotes) => {
-                eprintln!("  Paste notes. Enter on an empty field clears them and Esc returns.");
-                if let Some(notes) = hidden_input("Notes ›")? {
+                ui::screen("Edit notes", &config.database);
+                ui::hint("Enter on an empty field clears notes · Esc Back");
+                if let Some(notes) = hidden_input("Notes")? {
                     draft.notes = notes;
                 }
             }
-            Some(EditField) => edit_draft_field(&theme, draft)?,
+            Some(EditField) => edit_draft_field(config, draft)?,
             Some(RemoveAttribute) => {
                 if let Some(index) =
-                    select_draft_item(&theme, "Remove which attribute?", draft.attributes.keys())?
+                    select_draft_item(config, "Remove which attribute?", draft.attributes.keys())?
                 {
                     let name = draft.attributes.keys().nth(index).cloned();
                     if let Some(name) = name {
@@ -411,8 +439,8 @@ fn review(config: &Config, draft: &mut Draft, trash_originals: bool) -> Result<(
             }
             Some(RemoveFile) => {
                 if let Some(index) = select_draft_item(
-                    &theme,
-                    "Remove which attachment from the draft?",
+                    config,
+                    "Choose attachment to remove",
                     draft.attachments.iter().map(|file| &file.name),
                 )? {
                     draft.attachments.remove(index);
@@ -429,26 +457,13 @@ fn add(config: &Config, trash_originals: bool) -> Result<()> {
         "kee add needs an interactive Terminal. Secret arguments and piped input are not accepted"
     );
     config.validate()?;
-    let theme = ColorfulTheme::default();
-    eprintln!(
-        "\n  {} {}\n",
-        style("kee").bold().cyan(),
-        style("· add to _inbox").dim()
-    );
-    eprintln!("  {}\n", style(config.database.display()).dim());
-    let title = name_input(&theme, "1/4  Name", "")?;
-    let username = username_input(&theme, "2/4  Username · optional", "")?;
-    let url = url_input(&theme, "3/4  URL · optional", "")?;
-    eprintln!(
-        "\n  {}",
-        style("Press Enter to skip the entry password.").dim()
-    );
-    eprintln!(
-        "  {}\n",
-        style("Input is masked. Backspace edits, Ctrl+U clears, Esc cancels.").dim()
-    );
-    let password =
-        hidden_input("4/4  Entry password ›")?.context("Cancelled; nothing was saved")?;
+    ui::screen("New entry", &config.database);
+    ui::hint("Enter skips optional fields");
+    let title = name_input("1/4  Name", "")?;
+    let username = username_input("2/4  Username · optional", "")?;
+    let url = url_input("3/4  URL · optional", "")?;
+    ui::hint("Ctrl+U Clear · Esc Cancel");
+    let password = hidden_input("4/4  Entry password")?.context("Cancelled; nothing was saved")?;
     let mut draft = Draft {
         title,
         username,
@@ -457,8 +472,9 @@ fn add(config: &Config, trash_originals: bool) -> Result<()> {
         ..Draft::default()
     };
     review(config, &mut draft, trash_originals)?;
+    ui::screen("Unlock to save", &config.database);
     if vault::gui_running()? {
-        eprintln!("\n  Save and quit KeePassXC/KeePassium (Cmd+Q). Press Enter to continue.");
+        ui::line("Save and quit KeePassXC/KeePassium (Cmd+Q). Press Enter to continue.");
         loop {
             Term::stderr().read_line()?;
             if !vault::gui_running()? {
@@ -466,10 +482,10 @@ fn add(config: &Config, trash_originals: bool) -> Result<()> {
             }
         }
     }
-    eprintln!();
-    let password = Zeroizing::new(rpassword::prompt_password("  Database password › ")?);
+    let password = Zeroizing::new(rpassword::prompt_password(ui::prompt("Database password"))?);
     ensure!(!password.is_empty(), "Password is empty; nothing was saved");
-    eprintln!("\n  {}", style("Saving and verifying…").dim());
+    eprintln!();
+    ui::hint("Saving and verifying…");
     let started = Instant::now();
     let saved = vault::save(
         config,
@@ -478,18 +494,10 @@ fn add(config: &Config, trash_originals: bool) -> Result<()> {
         &config::state_dir()?.join("backups"),
     )?;
     let elapsed = started.elapsed().as_secs_f64();
-    eprintln!(
-        "\n  {} {} {}\n",
-        style("Saved").bold().green(),
-        style("→ _inbox").bold(),
-        style(format!("· {elapsed:.1}s to save and verify")).dim()
-    );
-    eprintln!("  {} {}", style("Entry").dim(), saved.entry_id);
-    eprintln!(
-        "  {} {}",
-        style("Encrypted backup").dim(),
-        saved.backup.display()
-    );
+    ui::screen("Saved entry", &config.database);
+    ui::line(&format!("_inbox · verified in {elapsed:.1}s"));
+    ui::line(&format!("Entry {}", saved.entry_id));
+    ui::line(&format!("Encrypted backup {}", saved.backup.display()));
     if trash_originals {
         let retained = vault::trash_sources(&draft);
         if !retained.is_empty() {
@@ -587,6 +595,9 @@ fn run() -> Result<()> {
                     Duration::from_secs(timeout_seconds),
                 )?
             } else {
+                if !password_stdin {
+                    read::show_unlock(&config, &selection, identify);
+                }
                 let password = read::prompt(password_stdin)?;
                 read::selected_values(&config, &selection, identify, &password)?
             };
@@ -641,6 +652,7 @@ fn run() -> Result<()> {
             alias,
             field,
             env,
+            attachment,
             catalog,
         } => {
             read::disable_core_dumps()?;
@@ -650,29 +662,49 @@ fn run() -> Result<()> {
                 Some(path) => path,
                 None => scope.catalog_path()?,
             };
-            let theme = ColorfulTheme::default();
-            let query: String = Input::with_theme(&theme)
+            let field = field.unwrap_or_else(|| "Input".into());
+            ui::screen("Bind credential", &config.database);
+            ui::line(&format!("Alias · {alias}"));
+            eprintln!();
+            let query: String = Input::with_theme(&KeeTheme)
                 .with_prompt("Search entry titles and groups")
                 .allow_empty(true)
+                .report(false)
                 .interact_text()?;
             let entries = {
                 let password = read::prompt(false)?;
-                read::matching_entries(&config, &password, &query, &field)?
+                if attachment {
+                    read::matching_attachment_entries(&config, &password, &query)?
+                } else {
+                    read::matching_entries(&config, &password, &query, &field)?
+                }
             };
             ensure!(
                 !entries.is_empty(),
-                "No matching entries with the requested field"
+                if attachment {
+                    "No matching entries with attachments"
+                } else {
+                    "No matching entries with the requested field"
+                }
             );
             let labels: Vec<_> = entries
                 .iter()
                 .map(|entry| format!("{}  [{}]", entry.path, entry.id))
                 .collect();
-            let choice = Select::with_theme(&theme)
-                .with_prompt("Choose the entry to bind")
-                .items(&labels)
-                .interact_opt()?
-                .context("Cancelled; no binding saved")?;
+            ui::screen("Choose the entry to bind", &config.database);
+            let choice =
+                ui::select(&labels, &[], "Cancel")?.context("Cancelled; no binding saved")?;
             let entry = &entries[choice];
+            let attachment = if attachment {
+                ui::screen("Choose attachment", &config.database);
+                ui::line(&entry.path);
+                eprintln!();
+                let choice = ui::select(&entry.attachments, &[], "Cancel")?
+                    .context("Cancelled; no binding saved")?;
+                Some(entry.attachments[choice].clone())
+            } else {
+                None
+            };
             read::Catalog::bind(
                 &path,
                 &config,
@@ -682,8 +714,8 @@ fn run() -> Result<()> {
                     entry_uuid: Some(entry.id.to_string()),
                     field,
                     description: format!("Credential for {alias}"),
-                    env: Some(env),
-                    attachment: None,
+                    env,
+                    attachment,
                 },
             )?;
             println!("Bound {alias} → {}", entry.id);

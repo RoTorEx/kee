@@ -17,6 +17,10 @@ It checks that the named field exists and saves its name, the UUID and the
 environment mapping in the catalog. It does not change the database, and an
 existing alias is never overwritten.
 
+`kee match --scope tech --attachment NAME` filters the picker to entries with
+attachments and offers their filenames. The catalog records the selected UUID
+and attachment name for one consumer's stdin.
+
 The default catalog is `~/.toolbelt/kee/access.json` for `tech` and
 `~/.toolbelt/kee/access-life.json` for `life`. The selected scope supplies the
 database, key file and CLI. The catalog must point to that database.

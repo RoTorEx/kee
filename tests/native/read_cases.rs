@@ -107,8 +107,21 @@ fn match_catalog_records_only_metadata_and_preserves_existing_bindings() {
     read::Catalog::bind(&path, &config, "selected", selected.clone()).unwrap();
     read::Catalog::bind(&path, &config, "second", selected.clone()).unwrap();
     assert!(read::Catalog::bind(&path, &config, "selected", selected).is_err());
+    let matches = read::matching_attachment_entries(&config, PASSWORD, "service dev").unwrap();
+    assert_eq!(matches.len(), 2);
+    assert_eq!(matches[0].id, entries[0].id);
+    assert_eq!(matches[0].attachments, ["oversized.bin", "whole.bin"]);
+    let mut attachment = binding();
+    attachment.entry.clear();
+    attachment.entry_uuid = Some(matches[0].id.to_string());
+    attachment.env = None;
+    attachment.attachment = Some(matches[0].attachments[1].clone());
+    read::Catalog::bind(&path, &config, "file", attachment).unwrap();
     let catalog = read::Catalog::load(&path).unwrap();
-    assert_eq!(catalog.secrets.len(), 2);
+    assert_eq!(catalog.secrets.len(), 3);
+    let files = vec![("file".into(), catalog.secrets["file"].clone())];
+    let payload = read::selected_values(&config, &files, false, PASSWORD).unwrap();
+    assert_eq!(payload[0].as_slice(), &[0, 1, 2, 255]);
     assert_eq!(
         catalog.secrets["selected"].entry_uuid,
         Some(entries[0].id.to_string())

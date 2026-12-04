@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Use consistent terminal layouts for capture, review, alias selection and
+  unlock. Open the attribute or attachment prompt with `A` or `F` in the overview.
+- Pick a whole attachment for stdin delivery with `kee match --attachment`.
+
 ## [0.2.3] - 2026-12-04
 
 

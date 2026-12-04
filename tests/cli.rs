@@ -24,7 +24,28 @@ fn refuses_noninteractive_add_before_reading_the_database() {
 fn read_catalog_is_metadata_only_and_cannot_fall_back_to_personal_config() {
     let dir = tempfile::tempdir().unwrap();
     let catalog = dir.path().join("access.json");
-    fs::write(&catalog, r#"{"version":1,"database":"/unavailable/dev.kdbx","secrets":{"cloud-demo":{"entry":"infra/cloud/demo","description":"Configure a synthetic service","env":"API_TOKEN"}}}"#).unwrap();
+    fs::write(
+        &catalog,
+        serde_json::json!({
+            "version": 1,
+            "database": "/unavailable/dev.kdbx",
+            "secrets": {
+                "cloud-demo": {
+                    "entry": "infra/cloud/demo",
+                    "field": "Password",
+                    "description": "Configure a synthetic service",
+                    "env": "API_TOKEN"
+                },
+                "file-demo": {
+                    "entry_uuid": "11111111-1111-4111-8111-111111111111",
+                    "attachment": "synthetic.json",
+                    "description": "Deliver a synthetic file"
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
     let list = Command::new(env!("CARGO_BIN_EXE_kee"))
         .args(["read", "--list", "--catalog"])
         .arg(&catalog)
@@ -32,6 +53,17 @@ fn read_catalog_is_metadata_only_and_cannot_fall_back_to_personal_config() {
         .unwrap();
     assert!(list.status.success());
     assert!(String::from_utf8_lossy(&list.stdout).contains("cloud-demo"));
+    let details = Command::new(env!("CARGO_BIN_EXE_kee"))
+        .args(["read", "--list", "--details", "--catalog"])
+        .arg(&catalog)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(details.status.success());
+    let details = String::from_utf8_lossy(&details.stdout);
+    assert!(details.contains("Database /unavailable/dev.kdbx"));
+    assert!(details.contains("Entry infra/cloud/demo\n  Field Password → env API_TOKEN"));
+    assert!(details.contains("Attachment synthetic.json → stdin"));
     let missing_command = Command::new(env!("CARGO_BIN_EXE_kee"))
         .args(["read", "cloud-demo", "--catalog"])
         .arg(&catalog)

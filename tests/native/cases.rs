@@ -1,6 +1,6 @@
 use crate::{
     config::{Config, DEFAULT_CLI},
-    input::{Payload, SourceFile},
+    input::SourceFile,
     vault::{self, Draft},
 };
 use anyhow::{Context, Result};
@@ -109,7 +109,12 @@ fn native_add_preserves_existing_entries_histories_metadata_and_attachments() ->
         title: "New synthetic secret".into(),
         username: "test@example.invalid".into(),
         url: "https://example.invalid/admin?source=kee&mode=demo".into(),
-        payload: Payload::Text(Zeroizing::new("synthetic\nmultiline secret".into())),
+        attributes: [(
+            "Input".into(),
+            Zeroizing::new("synthetic\nmultiline secret".into()),
+        )]
+        .into(),
+        ..Draft::default()
     };
     let saved = vault::save_fixture(&config, &draft, PASSWORD, &dir.path().join("backups"))?;
     assert!(saved.backup.is_file());
@@ -130,7 +135,7 @@ fn native_add_preserves_existing_entries_histories_metadata_and_attachments() ->
 }
 
 #[test]
-fn native_add_creates_root_inbox_and_attaches_files_without_parsing() -> Result<()> {
+fn native_add_saves_password_notes_attributes_and_whole_files_together() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let config = fixture(dir.path(), false)?;
     let a = dir.path().join("synthetic.env");
@@ -139,9 +144,18 @@ fn native_add_creates_root_inbox_and_attaches_files_without_parsing() -> Result<
     fs::write(&b, "{not even valid JSON}")?;
     let draft = Draft {
         title: "Attachments".into(),
-        username: String::new(),
-        url: String::new(),
-        payload: Payload::Files(vec![SourceFile::read(&a)?, SourceFile::read(&b)?]),
+        password: Zeroizing::new("synthetic entry password".into()),
+        notes: Zeroizing::new("First line\n/a/path/in/a/note".into()),
+        attributes: [
+            ("API Token".into(), Zeroizing::new("synthetic token".into())),
+            (
+                "Secret URL".into(),
+                Zeroizing::new("https://example.invalid".into()),
+            ),
+        ]
+        .into(),
+        attachments: vec![SourceFile::read(&a)?, SourceFile::read(&b)?],
+        ..Draft::default()
     };
     let saved = vault::save_fixture(&config, &draft, PASSWORD, &dir.path().join("backups"))?;
     assert!(a.exists() && b.exists()); // Save never deletes; Trash is a separate post-verification step.
@@ -156,6 +170,13 @@ fn native_add_creates_root_inbox_and_attaches_files_without_parsing() -> Result<
         .find(|e| e.id().uuid() == saved.entry_id)
         .unwrap();
     assert!(!new.fields.contains_key("Input"));
+    assert_eq!(new.get("Password"), Some("synthetic entry password"));
+    assert_eq!(new.get("Notes"), Some("First line\n/a/path/in/a/note"));
+    assert_eq!(new.get("API Token"), Some("synthetic token"));
+    assert_eq!(new.get("Secret URL"), Some("https://example.invalid"));
+    assert!(new.fields["Password"].is_protected());
+    assert!(new.fields["API Token"].is_protected());
+    assert!(new.fields["Secret URL"].is_protected());
     assert_eq!(new.attachments().count(), 2);
     Ok(())
 }
@@ -168,9 +189,8 @@ fn wrong_password_and_invalid_input_preserve_database_and_files() -> Result<()> 
     fs::write(&source, "synthetic")?;
     let draft = Draft {
         title: "Test".into(),
-        username: String::new(),
-        url: String::new(),
-        payload: Payload::Files(vec![SourceFile::read(&source)?]),
+        attachments: vec![SourceFile::read(&source)?],
+        ..Draft::default()
     };
     let original = fs::read(&config.database)?;
     let error = vault::save_fixture(&config, &draft, "incorrect", &dir.path().join("backups"))
@@ -181,9 +201,8 @@ fn wrong_password_and_invalid_input_preserve_database_and_files() -> Result<()> 
     assert!(source.exists());
     let draft = Draft {
         title: "Database".into(),
-        username: String::new(),
-        url: String::new(),
-        payload: Payload::Files(vec![SourceFile::read(&config.database)?]),
+        attachments: vec![SourceFile::read(&config.database)?],
+        ..Draft::default()
     };
     assert!(vault::save_fixture(&config, &draft, PASSWORD, &dir.path().join("backups")).is_err());
     assert_eq!(fs::read(&config.database)?, original);
@@ -198,9 +217,8 @@ fn changed_attachment_is_retained_after_save() -> Result<()> {
     fs::write(&file, "before")?;
     let draft = Draft {
         title: "Changed file".into(),
-        username: String::new(),
-        url: String::new(),
-        payload: Payload::Files(vec![SourceFile::read(&file)?]),
+        attachments: vec![SourceFile::read(&file)?],
+        ..Draft::default()
     };
     vault::save_fixture(&config, &draft, PASSWORD, &dir.path().join("backups"))?;
     fs::write(&file, "after")?;
@@ -253,9 +271,8 @@ fn key_file_database_round_trip() -> Result<()> {
     config.key_file = Some(key_file);
     let draft = Draft {
         title: "Key file fixture".into(),
-        username: String::new(),
-        url: String::new(),
-        payload: Payload::Text(Zeroizing::new("synthetic".into())),
+        notes: Zeroizing::new("synthetic".into()),
+        ..Draft::default()
     };
     let saved = vault::save_fixture(&config, &draft, PASSWORD, &dir.path().join("backups"))?;
     vault::verify_added(&vault::export(&config, PASSWORD)?, saved.entry_id, &draft)?;
@@ -269,9 +286,8 @@ fn preservation_verifier_rejects_modified_existing_fields() -> Result<()> {
     let before = vault::export(&config, PASSWORD)?;
     let draft = Draft {
         title: "Verifier fixture".into(),
-        username: String::new(),
-        url: String::new(),
-        payload: Payload::Text(Zeroizing::new("synthetic".into())),
+        notes: Zeroizing::new("synthetic".into()),
+        ..Draft::default()
     };
     let saved = vault::save_fixture(&config, &draft, PASSWORD, &dir.path().join("backups"))?;
     let mut after = vault::export(&config, PASSWORD)?;
@@ -305,9 +321,8 @@ fn verified_attachment_goes_to_native_macos_trash() -> Result<()> {
     fs::write(&source, b"synthetic disposable attachment")?;
     let draft = Draft {
         title: "Trash fixture".into(),
-        username: String::new(),
-        url: String::new(),
-        payload: Payload::Files(vec![SourceFile::read(&source)?]),
+        attachments: vec![SourceFile::read(&source)?],
+        ..Draft::default()
     };
     vault::save_fixture(&config, &draft, PASSWORD, &dir.path().join("backups"))?;
     assert!(

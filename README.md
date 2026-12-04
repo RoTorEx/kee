@@ -8,20 +8,27 @@ credentials to commands. Rust, Apple Silicon macOS, KDBX4, and KeePassXC in
 kee add --scope life
 ```
 
-1. **Name** — a short title.
-2. **Username** — optional; Enter skips it.
-3. **URL** — optional; saved to the entry’s standard URL field.
-4. **Input** — paste text or drag one or more files, then press Enter.
+1. **Name** goes to `Title`.
+2. **Username** goes to `UserName`.
+3. **URL** goes to `URL`.
+4. **Entry password** goes to the protected `Password` field.
+5. **Notes** go to the entry’s `Notes` field.
+6. **Additional attributes** each have a name and a protected value. Use
+   `Input` when the consumer expects the existing default attribute.
+7. **Attachments** accepts one or more files in the same entry.
 
-Text is masked with stars and stored in the protected Advanced field `Input`.
-Backspace removes a character, Ctrl+U clears the input, and bracketed multiline
-paste works. Files, including JSON and `.env`, are always attached
-whole; no file contents are parsed. Dragged shell quoting, spaces and Unicode
-names are supported. Prefix path-like literal text with `text:` to store it as
-text; that prefix is removed.
+Enter skips any optional step. At the additional attribute name prompt, Enter
+finishes the list. The password, notes, attribute values and file input are
+masked. Backspace edits, Ctrl+U clears the input, and bracketed multiline paste
+works. All files, including JSON and `.env`, are attached whole. The attachment
+prompt accepts Finder drag-and-drop quoting, spaces and Unicode names.
 
 Entries go to the root-level `_inbox`. Every add creates a new UUID, even for a
 repeated title. Organize entries later in your usual KeePass application.
+
+The entry preview shows the database, group and destination field or attachment
+name for each input. It keeps values hidden. The later database password prompt
+unlocks the vault for the verified save.
 
 Save and quit KeePassXC/KeePassium when prompted, then enter the database password
 once at the hidden local prompt. After verified save, unchanged source files go
@@ -39,6 +46,7 @@ When combined with `--scope`, the catalog must point to the selected database.
 
 ```sh
 kee read --scope tech --list
+kee read --scope tech --list --details
 kee read --scope tech openrouter-local --identify --terminal
 kee read --scope tech openrouter-local another-alias --terminal -- just start
 kee read --scope tech hetzner-personal --terminal -- hcloud server list
@@ -60,7 +68,9 @@ same database. Keep the requested attribute name exact, for example
 
 Select up to eight text aliases for one command. Kee validates and resolves all
 of them before starting the consumer. Whole attachments are delivered one at
-a time to stdin and preserve exact binary bytes. `--list` shows only metadata.
+a time to stdin and preserve exact binary bytes. `--list --details` shows the
+database, entry path or UUID, source field or attachment, and delivery channel.
+Both listing modes use catalog metadata without unlocking the database.
 
 By default the hidden password prompt is in the current local TTY.
 `--terminal` opens one native Terminal window for the entire selection. Enter

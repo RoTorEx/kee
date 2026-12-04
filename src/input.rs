@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use std::{
     collections::HashSet,
     fs,
@@ -6,11 +6,6 @@ use std::{
     path::{Path, PathBuf},
 };
 use zeroize::Zeroizing;
-
-pub enum Payload {
-    Text(Zeroizing<String>),
-    Files(Vec<SourceFile>),
-}
 
 pub struct SourceFile {
     pub path: PathBuf,
@@ -75,40 +70,26 @@ fn expand(path: &str) -> Result<PathBuf> {
     }
 }
 
-fn looks_like_path(value: &str) -> bool {
-    ["/", "./", "../", "~/", ".env"]
-        .iter()
-        .any(|prefix| value.starts_with(prefix))
-}
-
-pub fn parse(raw: Zeroizing<String>) -> Result<Payload> {
-    ensure!(!raw.is_empty(), "Input cannot be empty");
-    if let Some(text) = raw.strip_prefix("text:") {
-        ensure!(!text.is_empty(), "Input cannot be empty");
-        return Ok(Payload::Text(Zeroizing::new(text.to_owned())));
+pub fn parse_attachments(raw: &str) -> Result<Vec<SourceFile>> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(Vec::new());
     }
-    let trimmed = raw.trim();
-    let literal = expand(trimmed)?;
+    let literal = expand(raw)?;
     let paths = if literal.exists() {
         vec![literal]
-    } else if let Some(words) = shlex::split(trimmed) {
-        let paths = words
+    } else {
+        let words = shlex::split(raw)
+            .context("Invalid file quoting; drag the files into Terminal again")?;
+        words
             .iter()
             .map(|s| expand(s))
-            .collect::<Result<Vec<_>>>()?;
-        let file_input =
-            paths.iter().any(|p| p.exists()) || words.iter().any(|s| looks_like_path(s));
-        if !file_input {
-            return Ok(Payload::Text(raw));
-        }
-        paths
-    } else {
-        if looks_like_path(trimmed.trim_start_matches(['\'', '"'])) {
-            bail!("Invalid file quoting; drag the files into Terminal again");
-        }
-        return Ok(Payload::Text(raw));
+            .collect::<Result<Vec<_>>>()?
     };
-    ensure!(!paths.is_empty(), "Input cannot be empty");
+    ensure!(
+        !paths.is_empty(),
+        "Enter file paths, or press Enter to skip"
+    );
     let mut files = Vec::new();
     let mut seen = HashSet::new();
     let mut names = HashSet::new();
@@ -123,7 +104,7 @@ pub fn parse(raw: Zeroizing<String>) -> Result<Payload> {
         );
         files.push(file);
     }
-    Ok(Payload::Files(files))
+    Ok(files)
 }
 
 #[cfg(test)]
@@ -131,17 +112,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keeps_arbitrary_text_and_multiline_json_as_protected_text() -> Result<()> {
-        for text in [
-            "synthetic token",
-            "{\n\"token\": \"synthetic\"\n}",
-            "text:/not/a/file",
-        ] {
-            let Payload::Text(result) = parse(Zeroizing::new(text.to_owned()))? else {
-                panic!("Expected text")
-            };
-            assert_eq!(result.as_str(), text.strip_prefix("text:").unwrap_or(text));
-        }
+    fn attachments_can_be_skipped_and_require_paths() -> Result<()> {
+        assert!(parse_attachments("")?.is_empty());
+        assert!(parse_attachments("'/definitely/missing").is_err());
+        assert!(parse_attachments("/definitely/missing").is_err());
         Ok(())
     }
 
@@ -157,20 +131,12 @@ mod tests {
             shlex::try_quote(a.to_str().unwrap())?,
             shlex::try_quote(b.to_str().unwrap())?
         );
-        let Payload::Files(files) = parse(Zeroizing::new(value))? else {
-            panic!("Expected files")
-        };
+        let files = parse_attachments(&value)?;
         assert_eq!(files.len(), 2);
         assert!(files[0].unchanged());
         fs::write(&a, b"new bytes")?;
         assert!(!files[0].unchanged());
-        assert!(
-            parse(Zeroizing::new(format!(
-                "{} /definitely/missing",
-                b.display()
-            )))
-            .is_err()
-        );
+        assert!(parse_attachments(&format!("{} /definitely/missing", b.display())).is_err());
         Ok(())
     }
 
@@ -187,7 +153,7 @@ mod tests {
         let link = dir.path().join("link");
         std::os::unix::fs::symlink(&a, &link)?;
         assert!(SourceFile::read(&link).is_err());
-        assert!(parse(Zeroizing::new(format!("{} {}", a.display(), b.display()))).is_err());
+        assert!(parse_attachments(&format!("{} {}", a.display(), b.display())).is_err());
         Ok(())
     }
 }

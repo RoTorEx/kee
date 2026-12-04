@@ -22,6 +22,8 @@ The default catalog is `~/.toolbelt/kee/access.json` for `tech` and
 database, key file and CLI. The catalog must point to that database.
 Standalone `--catalog` uses the database, key file and CLI declared in the
 catalog. `--list` shows aliases and descriptions without opening a database.
+`--list --details` also shows the database, entry locator, exact field or
+attachment name, and the environment variable or stdin destination.
 No real catalog is installed automatically. See `examples/access.json`.
 
 Only names and descriptions belong in AGENTS/config maps. Secret values remain

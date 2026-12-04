@@ -10,11 +10,13 @@ verified encrypted entry; read delivers a selected value without printing it.
 ## Flow and concepts
 
 Choose `--scope life` for personal capture or `--scope tech` for developer
-credentials. Each label maps to a configured database path. An add asks for
-a title, optional username, optional URL and masked input. Text becomes
-protected `Input`. Paths always mean whole attachments, including `.env` and JSON. Several
-dragged files belong to one entry. Each add has a new UUID. Root-level `_inbox`
-is the capture destination; subsequent organization belongs to the KeePass UI.
+credentials. Each label maps to a configured database path. An add asks for a
+title and optional username, URL, entry password, notes, named protected
+attributes and attachments. One entry can contain all of these. Attribute names
+identify their KeePass fields, and files stay whole, including `.env` and JSON.
+The preview shows the destination of each input without revealing its value.
+Each add has a new UUID. Root-level `_inbox` is the capture destination and
+subsequent organization belongs to the KeePass UI.
 There is no filesystem bucket, watcher, automatic parser or daemon.
 
 Collect draft, save and quit the GUI, authenticate locally, verify and commit
@@ -39,15 +41,15 @@ originals. Cleanup failure is reported as a successful save with originals retai
 | Value | Meaning / rationale | Verification |
 | --- | --- | --- |
 | `_inbox` | User-chosen root-level capture group. | Existing/new group round trips. |
-| `Input`, protected | User-chosen default Advanced field. | Exact value and protection read-back. |
-| 4 capture steps | Name, optional username, optional URL and masked input. Authentication is separate. | Terminal interaction checks. |
+| `Input`, protected | Default lookup field for existing access bindings. Use this name when adding an attribute for those consumers. | Exact value and protection read-back. |
+| 7 capture steps | Name, username, URL, entry password, notes, attributes and attachments. The database unlock happens after the entry preview. | Terminal interaction and mixed entry read-back. |
 | Apple Silicon macOS | Initial host and native Trash target; Intel builds deferred. | Host build and installed binary. |
 | KDBX4 | Initial supported format; preserve native version and KDF. | Header verification before commit. |
 | 2 UUIDv4 values | Independent ephemeral delta key, about 244 random bits; never the master password. | Native delta merge. |
 
 ## Code map
 
-`src/main.rs` owns the dialogue; `input.rs` owns path/text distinction and source
+`src/main.rs` owns the dialogue; `input.rs` owns attachment paths and source
 identity; `vault.rs` owns merge, preservation, backup, commit and Trash;
 `config.rs` owns the Kee home and its database and release settings; `read.rs` owns the separate dev
 catalog, selected-value delivery and native Terminal unlock IPC. `business/read.md`

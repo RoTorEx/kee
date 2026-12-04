@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Capture an optional entry password, notes, protected named attributes and
+  multiple whole attachments in one KeePass entry, with a value-free preview.
+- Show each catalog binding's source and delivery channel with
+  `kee read --list --details`.
+
 ## [0.2.2] - 2026-12-03
 
 

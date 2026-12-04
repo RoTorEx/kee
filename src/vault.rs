@@ -1,6 +1,6 @@
 use crate::{
     config::{Config, private_dir},
-    input::Payload,
+    input::SourceFile,
 };
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -21,11 +21,43 @@ use uuid::Uuid;
 use xmltree::{Element, XMLNode};
 use zeroize::Zeroizing;
 
+#[derive(Default)]
 pub struct Draft {
     pub title: String,
     pub username: String,
     pub url: String,
-    pub payload: Payload,
+    pub password: Zeroizing<String>,
+    pub notes: Zeroizing<String>,
+    pub attributes: BTreeMap<String, Zeroizing<String>>,
+    pub attachments: Vec<SourceFile>,
+}
+
+impl Draft {
+    pub fn fields(&self) -> impl Iterator<Item = (&str, &str, bool)> {
+        [
+            ("Title", self.title.as_str(), false),
+            ("UserName", self.username.as_str(), false),
+            ("URL", self.url.as_str(), false),
+            ("Password", self.password.as_str(), true),
+            ("Notes", self.notes.as_str(), false),
+        ]
+        .into_iter()
+        .filter(|(name, value, _)| !value.is_empty() || matches!(*name, "Title" | "UserName"))
+        .chain(
+            self.attributes
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str(), true)),
+        )
+    }
+}
+
+pub fn is_attribute_name(name: &str) -> bool {
+    !name.is_empty()
+        && name == name.trim()
+        && !name.chars().any(char::is_control)
+        && !["Title", "UserName", "URL", "Password", "Notes"]
+            .iter()
+            .any(|field| field.eq_ignore_ascii_case(name))
 }
 
 pub struct Saved {
@@ -172,29 +204,16 @@ fn delta(snapshot: &Snapshot, draft: &Draft, path: &Path, password: &str) -> Res
             inbox.times = old;
         }
         let mut entry = inbox.add_entry_with_id(EntryId::from_uuid(entry_id))?;
-        entry
-            .fields
-            .insert("Title".into(), Value::unprotected(draft.title.clone()));
-        entry.fields.insert(
-            "UserName".into(),
-            Value::unprotected(draft.username.clone()),
-        );
-        if !draft.url.is_empty() {
-            entry
-                .fields
-                .insert("URL".into(), Value::unprotected(draft.url.clone()));
+        for (name, value, protected) in draft.fields() {
+            let value = if protected {
+                Value::protected(value.to_owned())
+            } else {
+                Value::unprotected(value.to_owned())
+            };
+            entry.fields.insert(name.into(), value);
         }
-        match &draft.payload {
-            Payload::Text(text) => {
-                entry
-                    .fields
-                    .insert("Input".into(), Value::protected(text.to_string()));
-            }
-            Payload::Files(files) => {
-                for file in files {
-                    entry.add_attachment(file.name.clone(), Value::protected(file.bytes.to_vec()));
-                }
-            }
+        for file in &draft.attachments {
+            entry.add_attachment(file.name.clone(), Value::protected(file.bytes.to_vec()));
         }
     }
     let mut file = OpenOptions::new()
@@ -417,69 +436,38 @@ pub fn verify_added(snapshot: &Snapshot, id: Uuid, draft: &Draft) -> Result<()> 
     let entry = elements(group)
         .find(|e| e.name == "Entry" && uuid(e).ok() == Some(id))
         .context("New entry missing from _inbox")?;
-    let field = |name: &str| {
-        elements(entry)
-            .find(|e| e.name == "String" && value(e, "Key") == name)
-            .and_then(|e| e.get_child("Value"))
-    };
+    let stored = snapshot
+        .database
+        .entry(EntryId::from_uuid(id))
+        .context("Stored entry missing")?;
+    for (name, expected, protected) in draft.fields() {
+        ensure!(
+            stored.get(name).unwrap_or_default() == expected,
+            "Entry field verification failed"
+        );
+        ensure!(
+            !protected || stored.fields.get(name).is_some_and(Value::is_protected),
+            "Secret field is not protected"
+        );
+    }
     ensure!(
-        field("Title")
-            .and_then(Element::get_text)
-            .unwrap_or_default()
-            == draft.title,
-        "Title verification failed"
+        elements(entry).filter(|e| e.name == "Binary").count() == draft.attachments.len(),
+        "Attachment count verification failed"
     );
-    ensure!(
-        field("UserName")
-            .and_then(Element::get_text)
-            .unwrap_or_default()
-            == draft.username,
-        "Username verification failed"
-    );
-    ensure!(
-        field("URL").and_then(Element::get_text).unwrap_or_default() == draft.url,
-        "URL verification failed"
-    );
-    match &draft.payload {
-        Payload::Text(input) => {
-            let v = field("Input").context("Input field missing")?;
-            ensure!(
-                v.get_text().unwrap_or_default().as_ref() == input.as_str(),
-                "Input verification failed"
-            );
-            ensure!(
-                ["ProtectInMemory", "Protected"].iter().any(|key| v
-                    .attributes
-                    .get(*key)
-                    .is_some_and(|s| s.eq_ignore_ascii_case("true"))),
-                "Input field is not protected"
-            );
-        }
-        Payload::Files(files) => {
-            let stored = snapshot
-                .database
-                .entry(EntryId::from_uuid(id))
-                .context("Stored entry missing")?;
-            ensure!(
-                elements(entry).filter(|e| e.name == "Binary").count() == files.len(),
-                "Attachment count verification failed"
-            );
-            for file in files {
-                let binary = elements(entry)
-                    .find(|e| e.name == "Binary" && value(e, "Key") == file.name)
-                    .context("Attachment missing")?;
-                ensure!(
-                    binary.get_child("Value").is_some(),
-                    "Missing attachment reference"
-                );
-                ensure!(
-                    stored
-                        .attachment_by_name(&file.name)
-                        .is_some_and(|b| b.data.get().as_slice() == file.bytes.as_slice()),
-                    "Attachment bytes did not match"
-                );
-            }
-        }
+    for file in &draft.attachments {
+        let binary = elements(entry)
+            .find(|e| e.name == "Binary" && value(e, "Key") == file.name)
+            .context("Attachment missing")?;
+        ensure!(
+            binary.get_child("Value").is_some(),
+            "Missing attachment reference"
+        );
+        ensure!(
+            stored
+                .attachment_by_name(&file.name)
+                .is_some_and(|b| b.data.get().as_slice() == file.bytes.as_slice()),
+            "Attachment bytes did not match"
+        );
     }
     Ok(())
 }
@@ -581,6 +569,10 @@ fn save_guarded(
         !draft.title.trim().is_empty() && !draft.title.chars().any(char::is_control),
         "Title is required and cannot contain control characters"
     );
+    ensure!(
+        draft.attributes.keys().all(|name| is_attribute_name(name)),
+        "Additional attribute names must be distinct from standard fields"
+    );
     config.validate()?;
     ensure!(
         !gui_check()?,
@@ -606,19 +598,17 @@ fn save_guarded(
         .context("Another kee process is writing to this database")?;
     let original = fs::read(&database).context("Cannot read database")?;
     let header = header_settings(&original)?;
-    if let Payload::Files(files) = &draft.payload {
-        for file in files {
-            ensure!(
-                file.path != database
-                    && config
-                        .key_file
-                        .as_ref()
-                        .and_then(|p| p.canonicalize().ok())
-                        .as_ref()
-                        != Some(&file.path),
-                "Cannot attach and trash the active database or key file"
-            );
-        }
+    for file in &draft.attachments {
+        ensure!(
+            file.path != database
+                && config
+                    .key_file
+                    .as_ref()
+                    .and_then(|p| p.canonicalize().ok())
+                    .as_ref()
+                    != Some(&file.path),
+            "Cannot attach and trash the active database or key file"
+        );
     }
     let before = export(config, password)?;
     let work = tempfile::Builder::new()
@@ -692,16 +682,14 @@ fn save_guarded(
 
 pub fn trash_sources(draft: &Draft) -> Vec<String> {
     let mut retained = Vec::new();
-    if let Payload::Files(files) = &draft.payload {
-        #[cfg(target_os = "macos")]
-        use trash::macos::{DeleteMethod, TrashContextExtMacos};
-        let mut context = trash::TrashContext::new();
-        #[cfg(target_os = "macos")]
-        context.set_delete_method(DeleteMethod::NsFileManager);
-        for file in files {
-            if !file.unchanged() || context.delete(&file.path).is_err() {
-                retained.push(file.name.clone());
-            }
+    #[cfg(target_os = "macos")]
+    use trash::macos::{DeleteMethod, TrashContextExtMacos};
+    let mut context = trash::TrashContext::new();
+    #[cfg(target_os = "macos")]
+    context.set_delete_method(DeleteMethod::NsFileManager);
+    for file in &draft.attachments {
+        if !file.unchanged() || context.delete(&file.path).is_err() {
+            retained.push(file.name.clone());
         }
     }
     retained

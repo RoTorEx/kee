@@ -16,11 +16,11 @@ use crossterm::{
 use dialoguer::{Input, Select, theme::ColorfulTheme};
 use kee::{
     config::{self, Config, Scope},
-    input::{self, Payload},
-    read,
+    input, read,
     vault::{self, Draft},
 };
 use std::{
+    collections::BTreeMap,
     ffi::OsString,
     io::{self, IsTerminal, Write},
     path::PathBuf,
@@ -54,6 +54,9 @@ enum Commands {
         /// List configured names and descriptions without unlocking a database
         #[arg(long)]
         list: bool,
+        /// Show where each listed alias reads from and delivers its value
+        #[arg(long, requires = "list")]
+        details: bool,
         /// Print only the selected entry UUID for a stable catalog binding
         #[arg(long, conflicts_with = "list")]
         identify: bool,
@@ -105,7 +108,7 @@ enum Commands {
         #[arg(long)]
         socket: PathBuf,
     },
-    /// Add protected text or file attachments through a short dialogue
+    /// Add an entry with optional fields and attachments
     Add {
         /// Use another database for this entry
         #[arg(long)]
@@ -136,25 +139,21 @@ impl Drop for TerminalGuard {
     }
 }
 
-fn render_input(out: &mut impl Write, indicator: &str) -> Result<()> {
+fn render_input(out: &mut impl Write, label: &str, indicator: &str) -> Result<()> {
     let width = size()?.0.saturating_sub(1) as usize;
-    let prompt = format!(
-        "  {} {} {indicator}",
-        style("4/4").cyan(),
-        style("Input ›").bold()
-    );
+    let prompt = format!("  {} {indicator}", style(label).bold());
     queue!(out, MoveToColumn(0), Clear(ClearType::UntilNewLine))?;
     write!(out, "{}", console::truncate_str(&prompt, width, ""))?;
     out.flush()?;
     Ok(())
 }
 
-fn hidden_input() -> Result<Zeroizing<String>> {
+fn hidden_input(label: &str) -> Result<Zeroizing<String>> {
     enable_raw_mode()?;
     let guard = TerminalGuard;
     let mut out = io::stderr().lock();
     execute!(out, EnableBracketedPaste)?;
-    render_input(&mut out, "")?;
+    render_input(&mut out, label, "")?;
     let mut text = Zeroizing::new(String::new());
     loop {
         match event::read()? {
@@ -185,9 +184,9 @@ fn hidden_input() -> Result<Zeroizing<String>> {
         if count > 16 {
             mask.push_str(&format!(" ({count} characters)"));
         }
-        render_input(&mut out, &mask)?;
+        render_input(&mut out, label, &mask)?;
     }
-    render_input(&mut out, "[hidden]")?;
+    render_input(&mut out, label, "[hidden]")?;
     drop(out);
     drop(guard);
     eprintln!();
@@ -208,7 +207,7 @@ fn add(config: &Config) -> Result<()> {
     );
     eprintln!("  {}\n", style(config.database.display()).dim());
     let title: String = Input::with_theme(&theme)
-        .with_prompt("1/4  Name")
+        .with_prompt("1/7  Name")
         .validate_with(|s: &String| -> Result<(), &str> {
             if s.trim().is_empty() || s.chars().any(char::is_control) {
                 Err("Enter a short name without control characters")
@@ -218,11 +217,11 @@ fn add(config: &Config) -> Result<()> {
         })
         .interact_text()?;
     let username: String = Input::with_theme(&theme)
-        .with_prompt("2/4  Username · optional")
+        .with_prompt("2/7  Username · optional")
         .allow_empty(true)
         .interact_text()?;
     let url: String = Input::with_theme(&theme)
-        .with_prompt("3/4  URL · optional")
+        .with_prompt("3/7  URL · optional")
         .allow_empty(true)
         .validate_with(|url: &String| -> Result<(), &str> {
             if url.chars().any(char::is_control) {
@@ -234,14 +233,39 @@ fn add(config: &Config) -> Result<()> {
         .interact_text()?;
     eprintln!(
         "\n  {}",
-        style("Paste text or drag one or more files, then press Enter.").dim()
+        style("Press Enter to skip optional fields. Paste can include multiple lines.").dim()
     );
     eprintln!(
         "  {}\n",
         style("Input is masked. Backspace edits, Ctrl+U clears, Esc cancels.").dim()
     );
-    let payload = loop {
-        match input::parse(hidden_input()?) {
+    let password = hidden_input("4/7  Entry password ›")?;
+    let notes = hidden_input("5/7  Notes ›")?;
+    let mut attributes = BTreeMap::new();
+    loop {
+        let name: String = Input::with_theme(&theme)
+            .with_prompt("6/7  Additional attribute name · Enter when done")
+            .allow_empty(true)
+            .validate_with(|value: &String| -> Result<(), &str> {
+                let name = value.trim();
+                if name.is_empty()
+                    || (vault::is_attribute_name(name) && !attributes.contains_key(name))
+                {
+                    Ok(())
+                } else {
+                    Err("Choose a unique name outside the standard KeePass fields")
+                }
+            })
+            .interact_text()?;
+        let name = name.trim();
+        if name.is_empty() {
+            break;
+        }
+        attributes.insert(name.to_owned(), hidden_input("     Attribute value ›")?);
+    }
+    eprintln!("  Drag one or more files, then press Enter.");
+    let attachments = loop {
+        match input::parse_attachments(&hidden_input("7/7  Attachments ›")?) {
             Ok(value) => break value,
             Err(error) => eprintln!("  {} {error}\n", style("!").yellow()),
         }
@@ -250,16 +274,36 @@ fn add(config: &Config) -> Result<()> {
         title: title.trim().to_owned(),
         username,
         url: url.trim().to_owned(),
-        payload,
+        password,
+        notes,
+        attributes,
+        attachments,
     };
-    eprintln!();
-    match &draft.payload {
-        Payload::Text(_) => eprintln!("  {} Protected field: Input", style("✓").green()),
-        Payload::Files(files) => eprintln!(
-            "  {} {} attachment(s) · originals go to Trash after verification",
-            style("✓").green(),
-            files.len()
-        ),
+    eprintln!(
+        "\n  Entry preview\n  {} → _inbox → {}",
+        config.database.display(),
+        draft.title
+    );
+    for (field, value, protected) in draft.fields() {
+        if field == "UserName" && value.is_empty() {
+            continue;
+        }
+        let source = match field {
+            "Title" => "Name",
+            "UserName" => "Username",
+            "URL" => "URL",
+            "Password" => "Entry password",
+            "Notes" => "Notes",
+            _ => "Additional attribute",
+        };
+        let protection = if protected { " (protected)" } else { "" };
+        eprintln!("  {source} → {field}{protection}");
+    }
+    for file in &draft.attachments {
+        eprintln!("  File {} → Attachments", file.name);
+    }
+    if !draft.attachments.is_empty() {
+        eprintln!("  Originals go to Trash after verification.");
     }
     if vault::gui_running()? {
         eprintln!("\n  Save and quit KeePassXC/KeePassium (Cmd+Q). Press Enter to continue.");
@@ -316,6 +360,7 @@ fn run() -> Result<()> {
             names,
             catalog,
             list,
+            details,
             identify,
             terminal,
             password_stdin,
@@ -351,7 +396,11 @@ fn run() -> Result<()> {
                     command.is_empty(),
                     "--list does not accept a consumer command"
                 );
-                catalog.list();
+                if details {
+                    catalog.list_details();
+                } else {
+                    catalog.list();
+                }
                 return Ok(());
             }
             if identify {

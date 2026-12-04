@@ -249,6 +249,19 @@ impl Catalog {
             println!("{name}\t{}\t{}", item.locator(), item.description);
         }
     }
+
+    pub fn list_details(&self) {
+        println!("Database {}", self.database.display());
+        for (name, binding) in &self.secrets {
+            println!("\n{name} · {}", binding.description);
+            println!("  Entry {}", binding.locator());
+            if let Some(attachment) = &binding.attachment {
+                println!("  Attachment {attachment} → stdin");
+            } else if let Some(env) = &binding.env {
+                println!("  Field {} → env {env}", binding.field);
+            }
+        }
+    }
 }
 
 impl Binding {

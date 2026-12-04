@@ -16,7 +16,14 @@ kee add --scope life
 Enter skips any optional step. The entry overview shows the database, group,
 filled fields and attachment names while keeping values hidden. It offers
 `Save entry`, `Add additional attribute`, `Add attachments`, `Add or edit
-notes` and `Cancel`. Adding content returns to the updated overview.
+notes`, `Edit field` and `Cancel`. Changes return to the updated overview.
+
+`Edit field` lets you correct the name, username, URL, entry password or a
+protected attribute value. Enter an empty replacement to clear the entry
+password. `Remove attribute` and `Remove attachment` appear when those items
+are present. Choose one by name to remove it from the draft. Removing an
+attachment leaves the file on disk. Choose `Back` or press Esc in a selection
+menu to return to the overview.
 
 Enter a name and a masked, protected value for each additional attribute.
 Use `Input` when a consumer expects the existing default attribute. Notes

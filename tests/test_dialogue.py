@@ -49,6 +49,13 @@ class DialogueTests(unittest.TestCase):
                 def paste(value):
                     os.write(fd, b"\x1b[200~" + value + b"\x1b[201~\r")
 
+                def return_to_overview(keys):
+                    start = len(transcript)
+                    os.write(fd, keys)
+                    until(b"Entry overview", start)
+                    until(b"Cancel", start)
+                    return transcript[start:].split(b"Entry overview", 1)[1]
+
                 until(b"1/4")
                 os.write(fd, b"Synthetic UI check\r")
                 until(b"2/4")
@@ -62,9 +69,38 @@ class DialogueTests(unittest.TestCase):
                 os.write(fd, b"\x7f")
                 until(b"**", start)
                 os.write(fd, b"\x15\r")
-                until(b"Add or edit notes")
+                until(b"Cancel")
                 self.assertIn(b"Entry overview", transcript)
                 self.assertNotIn(b"Database password", transcript)
+                self.assertNotIn(b"Remove attribute", transcript)
+                self.assertNotIn(b"Remove attachment", transcript)
+
+                choose(4, b"Edit which field?")
+                choose(1, b"Edit name")
+                # Ctrl+H is read as Backspace without the PTY's cooked-mode DEL handling.
+                overview = return_to_overview(b"\b" * len("Synthetic UI check") + b"Revised draft\r")
+                self.assertIn(b"Revised draft", overview)
+                self.assertNotIn(b"Synthetic UI check", overview)
+
+                choose(4, b"Edit which field?")
+                choose(2, b"Edit username")
+                overview = return_to_overview(b"synthetic-user\r")
+                self.assertIn("Username → UserName".encode(), overview)
+
+                choose(4, b"Edit which field?")
+                choose(3, b"Edit URL")
+                overview = return_to_overview(b"https://example.invalid\r")
+                self.assertIn("URL → URL".encode(), overview)
+
+                choose(4, b"Edit which field?")
+                choose(4, b"New entry password")
+                overview = return_to_overview(b"synthetic-hidden-password\r")
+                self.assertIn("Entry password → Password (protected)".encode(), overview)
+
+                choose(4, b"Edit which field?")
+                choose(4, b"New entry password")
+                overview = return_to_overview(b"\x1b")
+                self.assertIn("Entry password → Password (protected)".encode(), overview)
 
                 for name in (b"API Token", b"Client secret"):
                     choose(1, b"Attribute name")
@@ -74,7 +110,7 @@ class DialogueTests(unittest.TestCase):
                     start = len(transcript)
                     os.write(fd, b"synthetic-hidden-attribute\r")
                     until(b"Additional attribute \xe2\x86\x92 " + name, start)
-                    until(b"Add or edit notes", start)
+                    until(b"Cancel", start)
 
                 for batch in (files[:2], files[2:]):
                     choose(2, "Attachments ›".encode())
@@ -83,16 +119,36 @@ class DialogueTests(unittest.TestCase):
                     for file in batch:
                         until(b"File " + file.name.encode(), start)
                     until(b"Originals stay in place.", start)
-                    until(b"Add or edit notes", start)
+                    until(b"Cancel", start)
 
                 choose(3, "Notes ›".encode())
                 start = len(transcript)
                 paste(b"synthetic-hidden-first\nsynthetic-hidden-second")
                 until("Notes → Notes".encode(), start)
-                until(b"Add or edit notes", start)
+                until(b"Cancel", start)
                 overview = transcript[start:]
                 for name in (b"API Token", b"Client secret", *(file.name.encode() for file in files)):
                     self.assertIn(name, overview)
+
+                choose(4, b"Edit which field?")
+                choose(5, b"New protected value")
+                overview = return_to_overview(b"synthetic-hidden-replacement\r")
+                self.assertIn("Additional attribute → API Token (protected)".encode(), overview)
+
+                choose(5, b"Remove which attribute?")
+                overview = return_to_overview(b"jj\r")
+                self.assertIn(b"API Token", overview)
+                self.assertNotIn(b"Client secret", overview)
+
+                choose(6, b"Remove which attachment from the draft?")
+                overview = return_to_overview(b"\r")
+                self.assertIn(b"second.env", overview)
+
+                choose(6, b"Remove which attachment from the draft?")
+                overview = return_to_overview(b"jj\r")
+                self.assertNotIn(b"second.env", overview)
+                for file in (files[0], files[2]):
+                    self.assertIn(file.name.encode(), overview)
                 self.assertNotIn(b"Database password", transcript)
                 os.write(fd, b"q")
                 deadline = time.monotonic() + 5
@@ -109,7 +165,7 @@ class DialogueTests(unittest.TestCase):
                 self.assertFalse(b"synthetic-hidden-" in transcript, "Hidden input was echoed")
                 self.assertTrue(b"Cancelled" in transcript, "Cancellation message missing")
                 self.assertEqual(database.read_bytes(), original)
-                self.assertTrue(all(file.is_file() for file in files))
+                self.assertTrue(all(file.read_bytes() == b"synthetic file bytes" for file in files))
             finally:
                 os.close(fd)
                 if not reaped:

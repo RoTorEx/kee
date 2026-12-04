@@ -229,24 +229,137 @@ fn entry_overview(config: &Config, draft: &Draft, trash_originals: bool) -> Stri
     lines.join("\n")
 }
 
+fn name_input(theme: &ColorfulTheme, prompt: &str, initial: &str) -> Result<String> {
+    let name: String = Input::with_theme(theme)
+        .with_prompt(prompt)
+        .with_initial_text(initial)
+        .report(false)
+        .validate_with(|name: &String| {
+            if name.trim().is_empty() || name.chars().any(char::is_control) {
+                Err("Enter a short name without control characters")
+            } else {
+                Ok(())
+            }
+        })
+        .interact_text()?;
+    Ok(name.trim().to_owned())
+}
+
+fn username_input(theme: &ColorfulTheme, prompt: &str, initial: &str) -> Result<String> {
+    Ok(Input::with_theme(theme)
+        .with_prompt(prompt)
+        .with_initial_text(initial)
+        .allow_empty(true)
+        .report(false)
+        .interact_text()?)
+}
+
+fn url_input(theme: &ColorfulTheme, prompt: &str, initial: &str) -> Result<String> {
+    let url: String = Input::with_theme(theme)
+        .with_prompt(prompt)
+        .with_initial_text(initial)
+        .allow_empty(true)
+        .report(false)
+        .validate_with(|url: &String| {
+            if url.chars().any(char::is_control) {
+                Err("Enter a URL without control characters")
+            } else {
+                Ok(())
+            }
+        })
+        .interact_text()?;
+    Ok(url.trim().to_owned())
+}
+
+fn select_draft_item(
+    theme: &ColorfulTheme,
+    prompt: &str,
+    items: impl IntoIterator<Item = impl ToString>,
+) -> Result<Option<usize>> {
+    Ok(Select::with_theme(theme)
+        .with_prompt(prompt)
+        .item("Back")
+        .items(items)
+        .default(0)
+        .report(false)
+        .interact_opt()?
+        .and_then(|index| index.checked_sub(1)))
+}
+
+fn edit_draft_field(theme: &ColorfulTheme, draft: &mut Draft) -> Result<()> {
+    let standard = ["Name", "Username", "URL", "Entry password"];
+    let items = standard.into_iter().map(str::to_owned).chain(
+        draft
+            .attributes
+            .keys()
+            .map(|name| format!("Attribute · {name}")),
+    );
+    match select_draft_item(theme, "Edit which field?", items)? {
+        Some(0) => draft.title = name_input(theme, "Edit name", &draft.title)?,
+        Some(1) => draft.username = username_input(theme, "Edit username", &draft.username)?,
+        Some(2) => draft.url = url_input(theme, "Edit URL", &draft.url)?,
+        Some(3) => {
+            eprintln!("  Enter a new password. Enter on an empty field clears it and Esc returns.");
+            if let Some(password) = hidden_input("New entry password ›")? {
+                draft.password = password;
+            }
+        }
+        Some(index) => {
+            let (name, value) = draft
+                .attributes
+                .iter_mut()
+                .nth(index - standard.len())
+                .context("Selected attribute is unavailable")?;
+            eprintln!("  Attribute · {name}");
+            if let Some(replacement) = hidden_input("New protected value ›")? {
+                *value = replacement;
+            }
+        }
+        None => (),
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum ReviewAction {
+    Save,
+    AddAttribute,
+    AddFiles,
+    EditNotes,
+    EditField,
+    RemoveAttribute,
+    RemoveFile,
+    Cancel,
+}
+
 fn review(config: &Config, draft: &mut Draft, trash_originals: bool) -> Result<()> {
+    use ReviewAction::*;
+
     let theme = ColorfulTheme::default();
     loop {
+        let mut actions = vec![
+            (Save, "Save entry"),
+            (AddAttribute, "Add additional attribute"),
+            (AddFiles, "Add attachments"),
+            (EditNotes, "Add or edit notes"),
+            (EditField, "Edit field"),
+        ];
+        if !draft.attributes.is_empty() {
+            actions.push((RemoveAttribute, "Remove attribute"));
+        }
+        if !draft.attachments.is_empty() {
+            actions.push((RemoveFile, "Remove attachment"));
+        }
+        actions.push((Cancel, "Cancel"));
         let action = Select::with_theme(&theme)
             .with_prompt(entry_overview(config, draft, trash_originals))
-            .items([
-                "Save entry",
-                "Add additional attribute",
-                "Add attachments",
-                "Add or edit notes",
-                "Cancel",
-            ])
+            .items(actions.iter().map(|(_, label)| label))
             .default(0)
             .report(false)
             .interact_opt()?;
-        match action {
-            Some(0) => return Ok(()),
-            Some(1) => {
+        match action.map(|index| actions[index].0) {
+            Some(Save) => return Ok(()),
+            Some(AddAttribute) => {
                 let name: String = Input::with_theme(&theme)
                     .with_prompt("Attribute name · Enter to return")
                     .allow_empty(true)
@@ -269,7 +382,7 @@ fn review(config: &Config, draft: &mut Draft, trash_originals: bool) -> Result<(
                     draft.attributes.insert(name.into(), value);
                 }
             }
-            Some(2) => {
+            Some(AddFiles) => {
                 eprintln!(
                     "  Type paths or drag one or more files. Enter adds them and Esc returns."
                 );
@@ -279,13 +392,33 @@ fn review(config: &Config, draft: &mut Draft, trash_originals: bool) -> Result<(
                     eprintln!("  {} {error}", style("!").yellow());
                 }
             }
-            Some(3) => {
+            Some(EditNotes) => {
                 eprintln!("  Paste notes. Enter on an empty field clears them and Esc returns.");
                 if let Some(notes) = hidden_input("Notes ›")? {
                     draft.notes = notes;
                 }
             }
-            _ => bail!("Cancelled; nothing was saved"),
+            Some(EditField) => edit_draft_field(&theme, draft)?,
+            Some(RemoveAttribute) => {
+                if let Some(index) =
+                    select_draft_item(&theme, "Remove which attribute?", draft.attributes.keys())?
+                {
+                    let name = draft.attributes.keys().nth(index).cloned();
+                    if let Some(name) = name {
+                        draft.attributes.remove(&name);
+                    }
+                }
+            }
+            Some(RemoveFile) => {
+                if let Some(index) = select_draft_item(
+                    &theme,
+                    "Remove which attachment from the draft?",
+                    draft.attachments.iter().map(|file| &file.name),
+                )? {
+                    draft.attachments.remove(index);
+                }
+            }
+            Some(Cancel) | None => bail!("Cancelled; nothing was saved"),
         }
     }
 }
@@ -303,31 +436,9 @@ fn add(config: &Config, trash_originals: bool) -> Result<()> {
         style("· add to _inbox").dim()
     );
     eprintln!("  {}\n", style(config.database.display()).dim());
-    let title: String = Input::with_theme(&theme)
-        .with_prompt("1/4  Name")
-        .validate_with(|s: &String| -> Result<(), &str> {
-            if s.trim().is_empty() || s.chars().any(char::is_control) {
-                Err("Enter a short name without control characters")
-            } else {
-                Ok(())
-            }
-        })
-        .interact_text()?;
-    let username: String = Input::with_theme(&theme)
-        .with_prompt("2/4  Username · optional")
-        .allow_empty(true)
-        .interact_text()?;
-    let url: String = Input::with_theme(&theme)
-        .with_prompt("3/4  URL · optional")
-        .allow_empty(true)
-        .validate_with(|url: &String| -> Result<(), &str> {
-            if url.chars().any(char::is_control) {
-                Err("Enter a URL without control characters")
-            } else {
-                Ok(())
-            }
-        })
-        .interact_text()?;
+    let title = name_input(&theme, "1/4  Name", "")?;
+    let username = username_input(&theme, "2/4  Username · optional", "")?;
+    let url = url_input(&theme, "3/4  URL · optional", "")?;
     eprintln!(
         "\n  {}",
         style("Press Enter to skip the entry password.").dim()
@@ -339,9 +450,9 @@ fn add(config: &Config, trash_originals: bool) -> Result<()> {
     let password =
         hidden_input("4/4  Entry password ›")?.context("Cancelled; nothing was saved")?;
     let mut draft = Draft {
-        title: title.trim().to_owned(),
+        title,
         username,
-        url: url.trim().to_owned(),
+        url,
         password,
         ..Draft::default()
     };

@@ -5,6 +5,8 @@
 - Collect the title, username, URL and optional entry password before showing
   an overview. Add notes, protected named attributes and multiple whole
   attachments from the overview.
+- Edit draft fields and protected values, and remove individual attributes or
+  attachments before saving.
 - Keep original attachment files by default. `--trash-originals` opts in to
   moving unchanged originals to Trash after verified save.
 - Show each catalog binding's source and delivery channel with

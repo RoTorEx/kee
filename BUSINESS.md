@@ -14,7 +14,9 @@ credentials. Each label maps to a configured database path. An add asks for a
 title and optional username, URL and entry password. The overview lists the
 destination of each filled field and attachment without revealing its value.
 Actions add protected named attributes, whole attachments and notes to the
-same draft, then return to the overview.
+same draft, then return to the overview. The owner can edit draft fields,
+replace protected values and remove individual attributes or attachments.
+Removing an attachment from the draft keeps its source file in place.
 Each add has a new UUID. Root-level `_inbox` is the capture destination and
 subsequent organization belongs to the KeePass UI.
 There is no filesystem bucket, watcher, automatic parser or daemon.

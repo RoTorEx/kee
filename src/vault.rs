@@ -607,7 +607,7 @@ fn save_guarded(
                     .and_then(|p| p.canonicalize().ok())
                     .as_ref()
                     != Some(&file.path),
-            "Cannot attach and trash the active database or key file"
+            "Cannot attach the active database or key file"
         );
     }
     let before = export(config, password)?;

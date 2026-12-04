@@ -12,29 +12,27 @@ kee add --scope life
 2. **Username** goes to `UserName`.
 3. **URL** goes to `URL`.
 4. **Entry password** goes to the protected `Password` field.
-5. **Notes** go to the entry’s `Notes` field.
-6. **Additional attributes** each have a name and a protected value. Use
-   `Input` when the consumer expects the existing default attribute.
-7. **Attachments** accepts one or more files in the same entry.
 
-Enter skips any optional step. At the additional attribute name prompt, Enter
-finishes the list. The password, notes, attribute values and file input are
-masked. Backspace edits, Ctrl+U clears the input, and bracketed multiline paste
-works. All files, including JSON and `.env`, are attached whole. The attachment
-prompt accepts Finder drag-and-drop quoting, spaces and Unicode names.
+Enter skips any optional step. The entry overview shows the database, group,
+filled fields and attachment names while keeping values hidden. It offers
+`Save entry`, `Add additional attribute`, `Add attachments`, `Add or edit
+notes` and `Cancel`. Adding content returns to the updated overview.
+
+Enter a name and a masked, protected value for each additional attribute.
+Use `Input` when a consumer expects the existing default attribute. Notes
+go to `Notes`. For attachments, type paths or drag one or more files in each
+batch. Files stay whole, including JSON and `.env`. The file input supports
+Finder quoting, spaces and Unicode names.
 
 Entries go to the root-level `_inbox`. Every add creates a new UUID, even for a
 repeated title. Organize entries later in your usual KeePass application.
 
-The entry preview shows the database, group and destination field or attachment
-name for each input. It keeps values hidden. The later database password prompt
-unlocks the vault for the verified save.
-
-Save and quit KeePassXC/KeePassium when prompted, then enter the database password
-once at the hidden local prompt. After verified save, unchanged source files go
-to **macOS Trash**. Changed files or failed Trash operations leave originals in
-place and report that the entry was already saved. Do not repeat the add to retry
-cleanup. Esc or Ctrl+C cancels before saving.
+Choose `Save entry`, quit KeePassXC/KeePassium when prompted and enter the
+database password once at the hidden local prompt. Originals stay in place by
+default. Pass `kee add --trash-originals` to move unchanged originals to macOS
+Trash after a verified save. Changed files and failed Trash operations leave
+those originals in place. Esc returns from masked optional input to the
+overview. Esc in the overview or `Cancel` discards the draft.
 
 ## Read a dev secret
 
@@ -148,11 +146,11 @@ the chosen backup over the configured database. Use its original password/key.
 
 Writes use an advisory lock, a source-byte conflict check and an atomic rename
 on the database filesystem. After replacement, kee compares the installed
-encrypted bytes against the verified stage before moving files to Trash. Keep GUI apps
-closed during the operation and coordinate independent sync writers. Trash can
-retain plaintext originals until emptied. This tool does not isolate plaintext
-in memory from a compromised local user account. Temporary files contain only
-encrypted databases in a private directory.
+encrypted bytes against the verified stage. This also precedes any opt-in
+move to Trash. Keep GUI apps closed during the operation and coordinate
+independent sync writers. Trash can retain plaintext originals until emptied.
+This tool does not isolate plaintext in memory from a compromised local user
+account. Temporary files contain only encrypted databases in a private directory.
 
 ## Development and release
 

@@ -20,7 +20,6 @@ use kee::{
     vault::{self, Draft},
 };
 use std::{
-    collections::BTreeMap,
     ffi::OsString,
     io::{self, IsTerminal, Write},
     path::PathBuf,
@@ -32,7 +31,7 @@ use zeroize::{Zeroize, Zeroizing};
 #[command(
     version,
     about = "Local capture and selected credential delivery for KeePass",
-    after_help = "Secrets are entered locally and hidden. Files are attached whole, then moved to Trash after verified save."
+    after_help = "Secrets are entered locally and hidden. Attachments are copied whole and originals are kept by default."
 )]
 struct Cli {
     /// Select the personal (life) or developer (tech) database
@@ -115,6 +114,9 @@ enum Commands {
         database: Option<PathBuf>,
         #[arg(long)]
         key_file: Option<PathBuf>,
+        /// Move attached originals to Trash after a verified save
+        #[arg(long)]
+        trash_originals: bool,
     },
     /// Choose the existing database; no passwords are saved
     Config {
@@ -148,22 +150,22 @@ fn render_input(out: &mut impl Write, label: &str, indicator: &str) -> Result<()
     Ok(())
 }
 
-fn hidden_input(label: &str) -> Result<Zeroizing<String>> {
+fn hidden_input(label: &str) -> Result<Option<Zeroizing<String>>> {
     enable_raw_mode()?;
     let guard = TerminalGuard;
     let mut out = io::stderr().lock();
     execute!(out, EnableBracketedPaste)?;
     render_input(&mut out, label, "")?;
     let mut text = Zeroizing::new(String::new());
-    loop {
+    let accepted = loop {
         match event::read()? {
             Event::Paste(value) => {
                 let value = Zeroizing::new(value);
                 text.push_str(&value);
             }
             Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
-                KeyCode::Enter => break,
-                KeyCode::Esc => bail!("Cancelled; nothing was saved"),
+                KeyCode::Enter => break true,
+                KeyCode::Esc => break false,
                 KeyCode::Char('c' | 'd') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     bail!("Cancelled; nothing was saved")
                 }
@@ -185,105 +187,20 @@ fn hidden_input(label: &str) -> Result<Zeroizing<String>> {
             mask.push_str(&format!(" ({count} characters)"));
         }
         render_input(&mut out, label, &mask)?;
-    }
-    render_input(&mut out, label, "[hidden]")?;
+    };
+    let indicator = if accepted { "[hidden]" } else { "[cancelled]" };
+    render_input(&mut out, label, indicator)?;
     drop(out);
     drop(guard);
     eprintln!();
-    Ok(text)
+    Ok(accepted.then_some(text))
 }
 
-fn add(config: &Config) -> Result<()> {
-    ensure!(
-        io::stdin().is_terminal() && io::stderr().is_terminal(),
-        "kee add needs an interactive Terminal. Secret arguments and piped input are not accepted"
-    );
-    config.validate()?;
-    let theme = ColorfulTheme::default();
-    eprintln!(
-        "\n  {} {}\n",
-        style("kee").bold().cyan(),
-        style("· add to _inbox").dim()
-    );
-    eprintln!("  {}\n", style(config.database.display()).dim());
-    let title: String = Input::with_theme(&theme)
-        .with_prompt("1/7  Name")
-        .validate_with(|s: &String| -> Result<(), &str> {
-            if s.trim().is_empty() || s.chars().any(char::is_control) {
-                Err("Enter a short name without control characters")
-            } else {
-                Ok(())
-            }
-        })
-        .interact_text()?;
-    let username: String = Input::with_theme(&theme)
-        .with_prompt("2/7  Username · optional")
-        .allow_empty(true)
-        .interact_text()?;
-    let url: String = Input::with_theme(&theme)
-        .with_prompt("3/7  URL · optional")
-        .allow_empty(true)
-        .validate_with(|url: &String| -> Result<(), &str> {
-            if url.chars().any(char::is_control) {
-                Err("Enter a URL without control characters")
-            } else {
-                Ok(())
-            }
-        })
-        .interact_text()?;
-    eprintln!(
-        "\n  {}",
-        style("Press Enter to skip optional fields. Paste can include multiple lines.").dim()
-    );
-    eprintln!(
-        "  {}\n",
-        style("Input is masked. Backspace edits, Ctrl+U clears, Esc cancels.").dim()
-    );
-    let password = hidden_input("4/7  Entry password ›")?;
-    let notes = hidden_input("5/7  Notes ›")?;
-    let mut attributes = BTreeMap::new();
-    loop {
-        let name: String = Input::with_theme(&theme)
-            .with_prompt("6/7  Additional attribute name · Enter when done")
-            .allow_empty(true)
-            .validate_with(|value: &String| -> Result<(), &str> {
-                let name = value.trim();
-                if name.is_empty()
-                    || (vault::is_attribute_name(name) && !attributes.contains_key(name))
-                {
-                    Ok(())
-                } else {
-                    Err("Choose a unique name outside the standard KeePass fields")
-                }
-            })
-            .interact_text()?;
-        let name = name.trim();
-        if name.is_empty() {
-            break;
-        }
-        attributes.insert(name.to_owned(), hidden_input("     Attribute value ›")?);
-    }
-    eprintln!("  Drag one or more files, then press Enter.");
-    let attachments = loop {
-        match input::parse_attachments(&hidden_input("7/7  Attachments ›")?) {
-            Ok(value) => break value,
-            Err(error) => eprintln!("  {} {error}\n", style("!").yellow()),
-        }
-    };
-    let draft = Draft {
-        title: title.trim().to_owned(),
-        username,
-        url: url.trim().to_owned(),
-        password,
-        notes,
-        attributes,
-        attachments,
-    };
-    eprintln!(
-        "\n  Entry preview\n  {} → _inbox → {}",
-        config.database.display(),
-        draft.title
-    );
+fn entry_overview(config: &Config, draft: &Draft, trash_originals: bool) -> String {
+    let mut lines = vec![
+        "Entry overview".into(),
+        format!("  {} → _inbox → {}", config.database.display(), draft.title),
+    ];
     for (field, value, protected) in draft.fields() {
         if field == "UserName" && value.is_empty() {
             continue;
@@ -297,14 +214,138 @@ fn add(config: &Config) -> Result<()> {
             _ => "Additional attribute",
         };
         let protection = if protected { " (protected)" } else { "" };
-        eprintln!("  {source} → {field}{protection}");
+        lines.push(format!("  {source} → {field}{protection}"));
     }
     for file in &draft.attachments {
-        eprintln!("  File {} → Attachments", file.name);
+        lines.push(format!("  File {} → Attachments", file.name));
     }
     if !draft.attachments.is_empty() {
-        eprintln!("  Originals go to Trash after verification.");
+        lines.push(if trash_originals {
+            "  Originals go to Trash after verification.".into()
+        } else {
+            "  Originals stay in place.".into()
+        });
     }
+    lines.join("\n")
+}
+
+fn review(config: &Config, draft: &mut Draft, trash_originals: bool) -> Result<()> {
+    let theme = ColorfulTheme::default();
+    loop {
+        let action = Select::with_theme(&theme)
+            .with_prompt(entry_overview(config, draft, trash_originals))
+            .items([
+                "Save entry",
+                "Add additional attribute",
+                "Add attachments",
+                "Add or edit notes",
+                "Cancel",
+            ])
+            .default(0)
+            .report(false)
+            .interact_opt()?;
+        match action {
+            Some(0) => return Ok(()),
+            Some(1) => {
+                let name: String = Input::with_theme(&theme)
+                    .with_prompt("Attribute name · Enter to return")
+                    .allow_empty(true)
+                    .validate_with(|value: &String| -> Result<(), &str> {
+                        let name = value.trim();
+                        if name.is_empty()
+                            || (vault::is_attribute_name(name)
+                                && !draft.attributes.contains_key(name))
+                        {
+                            Ok(())
+                        } else {
+                            Err("Choose a unique name outside the standard KeePass fields")
+                        }
+                    })
+                    .interact_text()?;
+                let name = name.trim();
+                if !name.is_empty()
+                    && let Some(value) = hidden_input("Protected value ›")?
+                {
+                    draft.attributes.insert(name.into(), value);
+                }
+            }
+            Some(2) => {
+                eprintln!(
+                    "  Type paths or drag one or more files. Enter adds them and Esc returns."
+                );
+                if let Some(paths) = hidden_input("Attachments ›")?
+                    && let Err(error) = input::add_attachments(&mut draft.attachments, &paths)
+                {
+                    eprintln!("  {} {error}", style("!").yellow());
+                }
+            }
+            Some(3) => {
+                eprintln!("  Paste notes. Enter on an empty field clears them and Esc returns.");
+                if let Some(notes) = hidden_input("Notes ›")? {
+                    draft.notes = notes;
+                }
+            }
+            _ => bail!("Cancelled; nothing was saved"),
+        }
+    }
+}
+
+fn add(config: &Config, trash_originals: bool) -> Result<()> {
+    ensure!(
+        io::stdin().is_terminal() && io::stderr().is_terminal(),
+        "kee add needs an interactive Terminal. Secret arguments and piped input are not accepted"
+    );
+    config.validate()?;
+    let theme = ColorfulTheme::default();
+    eprintln!(
+        "\n  {} {}\n",
+        style("kee").bold().cyan(),
+        style("· add to _inbox").dim()
+    );
+    eprintln!("  {}\n", style(config.database.display()).dim());
+    let title: String = Input::with_theme(&theme)
+        .with_prompt("1/4  Name")
+        .validate_with(|s: &String| -> Result<(), &str> {
+            if s.trim().is_empty() || s.chars().any(char::is_control) {
+                Err("Enter a short name without control characters")
+            } else {
+                Ok(())
+            }
+        })
+        .interact_text()?;
+    let username: String = Input::with_theme(&theme)
+        .with_prompt("2/4  Username · optional")
+        .allow_empty(true)
+        .interact_text()?;
+    let url: String = Input::with_theme(&theme)
+        .with_prompt("3/4  URL · optional")
+        .allow_empty(true)
+        .validate_with(|url: &String| -> Result<(), &str> {
+            if url.chars().any(char::is_control) {
+                Err("Enter a URL without control characters")
+            } else {
+                Ok(())
+            }
+        })
+        .interact_text()?;
+    eprintln!(
+        "\n  {}",
+        style("Press Enter to skip the entry password.").dim()
+    );
+    eprintln!(
+        "  {}\n",
+        style("Input is masked. Backspace edits, Ctrl+U clears, Esc cancels.").dim()
+    );
+    let password =
+        hidden_input("4/4  Entry password ›")?.context("Cancelled; nothing was saved")?;
+    let mut draft = Draft {
+        title: title.trim().to_owned(),
+        username,
+        url: url.trim().to_owned(),
+        password,
+        ..Draft::default()
+    };
+    review(config, &mut draft, trash_originals)?;
     if vault::gui_running()? {
         eprintln!("\n  Save and quit KeePassXC/KeePassium (Cmd+Q). Press Enter to continue.");
         loop {
@@ -326,7 +367,6 @@ fn add(config: &Config) -> Result<()> {
         &config::state_dir()?.join("backups"),
     )?;
     let elapsed = started.elapsed().as_secs_f64();
-    let retained = vault::trash_sources(&draft);
     eprintln!(
         "\n  {} {} {}\n",
         style("Saved").bold().green(),
@@ -339,13 +379,16 @@ fn add(config: &Config) -> Result<()> {
         style("Encrypted backup").dim(),
         saved.backup.display()
     );
-    if !retained.is_empty() {
-        eprintln!(
-            "\n  {} Saved successfully; {} source file(s) were kept because they changed or Trash failed.",
-            style("!").yellow(),
-            retained.len()
-        );
-        eprintln!("  Review the attachments and move originals manually. Do not repeat the add.");
+    if trash_originals {
+        let retained = vault::trash_sources(&draft);
+        if !retained.is_empty() {
+            eprintln!(
+                "\n  {} Saved successfully. Kept {} originals because they changed or Trash failed.",
+                style("!").yellow(),
+                retained.len()
+            );
+            eprintln!("  Review the saved attachments before moving originals manually.");
+        }
     }
     eprintln!();
     Ok(())
@@ -554,7 +597,11 @@ fn run() -> Result<()> {
                 c.database.display()
             );
         }
-        Commands::Add { database, key_file } => {
+        Commands::Add {
+            database,
+            key_file,
+            trash_originals,
+        } => {
             let c = if let Some(database) = database {
                 ensure!(scope.is_none(), "Use either --scope or --database for add");
                 Config {
@@ -569,7 +616,7 @@ fn run() -> Result<()> {
                 }
                 c
             };
-            add(&c)?;
+            add(&c, trash_originals)?;
         }
         Commands::Doctor => {
             let c = Config::load(required_scope()?)?;

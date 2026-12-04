@@ -107,6 +107,19 @@ pub fn parse_attachments(raw: &str) -> Result<Vec<SourceFile>> {
     Ok(files)
 }
 
+pub fn add_attachments(files: &mut Vec<SourceFile>, raw: &str) -> Result<()> {
+    let mut batch = parse_attachments(raw)?;
+    batch.retain(|file| !files.iter().any(|existing| existing.path == file.path));
+    ensure!(
+        batch
+            .iter()
+            .all(|file| files.iter().all(|existing| existing.name != file.name)),
+        "Two attachments have the same filename. Rename one before importing"
+    );
+    files.extend(batch);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,6 +167,12 @@ mod tests {
         std::os::unix::fs::symlink(&a, &link)?;
         assert!(SourceFile::read(&link).is_err());
         assert!(parse_attachments(&format!("{} {}", a.display(), b.display())).is_err());
+        let mut files = Vec::new();
+        add_attachments(&mut files, a.to_str().unwrap())?;
+        add_attachments(&mut files, a.to_str().unwrap())?;
+        assert!(add_attachments(&mut files, b.to_str().unwrap()).is_err());
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].bytes.as_slice(), b"one");
         Ok(())
     }
 }

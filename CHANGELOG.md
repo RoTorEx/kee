@@ -2,8 +2,11 @@
 
 ## [Unreleased]
 
-- Capture an optional entry password, notes, protected named attributes and
-  multiple whole attachments in one KeePass entry, with a value-free preview.
+- Collect the title, username, URL and optional entry password before showing
+  an overview. Add notes, protected named attributes and multiple whole
+  attachments from the overview.
+- Keep original attachment files by default. `--trash-originals` opts in to
+  moving unchanged originals to Trash after verified save.
 - Show each catalog binding's source and delivery channel with
   `kee read --list --details`.
 

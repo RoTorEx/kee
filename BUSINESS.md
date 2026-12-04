@@ -11,17 +11,19 @@ verified encrypted entry; read delivers a selected value without printing it.
 
 Choose `--scope life` for personal capture or `--scope tech` for developer
 credentials. Each label maps to a configured database path. An add asks for a
-title and optional username, URL, entry password, notes, named protected
-attributes and attachments. One entry can contain all of these. Attribute names
-identify their KeePass fields, and files stay whole, including `.env` and JSON.
-The preview shows the destination of each input without revealing its value.
+title and optional username, URL and entry password. The overview lists the
+destination of each filled field and attachment without revealing its value.
+Actions add protected named attributes, whole attachments and notes to the
+same draft, then return to the overview.
 Each add has a new UUID. Root-level `_inbox` is the capture destination and
 subsequent organization belongs to the KeePass UI.
 There is no filesystem bucket, watcher, automatic parser or daemon.
 
-Collect draft, save and quit the GUI, authenticate locally, verify and commit
-the encrypted stage, then move unchanged originals to Trash. Save failures keep
-originals. Cleanup failure is reported as a successful save with originals retained.
+Choose Save entry in the overview, quit the GUI, authenticate locally, then
+verify and commit the encrypted stage. Originals stay in place by default.
+`--trash-originals` opts in to moving unchanged originals to Trash after
+verification. Cleanup failure leaves those originals in place and the entry
+remains saved.
 
 ## Invariants
 
@@ -34,7 +36,7 @@ originals. Cleanup failure is reported as a successful save with originals retai
 - Only native KeePassXC writes the full database; Rust writes the new delta only.
 - Keep an encrypted backup before replacement and abort on a source-byte conflict.
 - Verification precedes Trash. Never permanently delete original source files.
-- Never attach and trash the active database or key file.
+- Never attach the active database or key file.
 
 ## Decisions
 
@@ -42,7 +44,7 @@ originals. Cleanup failure is reported as a successful save with originals retai
 | --- | --- | --- |
 | `_inbox` | User-chosen root-level capture group. | Existing/new group round trips. |
 | `Input`, protected | Default lookup field for existing access bindings. Use this name when adding an attribute for those consumers. | Exact value and protection read-back. |
-| 7 capture steps | Name, username, URL, entry password, notes, attributes and attachments. The database unlock happens after the entry preview. | Terminal interaction and mixed entry read-back. |
+| 4 capture steps | Name, username, URL and entry password lead to the overview. The owner chooses any further additions and when to save. | Terminal interaction and mixed entry read-back. |
 | Apple Silicon macOS | Initial host and native Trash target; Intel builds deferred. | Host build and installed binary. |
 | KDBX4 | Initial supported format; preserve native version and KDF. | Header verification before commit. |
 | 2 UUIDv4 values | Independent ephemeral delta key, about 244 random bits; never the master password. | Native delta merge. |

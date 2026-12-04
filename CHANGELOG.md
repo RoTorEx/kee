@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-04
+
+
 - Prompt again in the same Terminal after an incorrect password during an
   interactive credential read.
 

@@ -32,7 +32,14 @@ use zeroize::Zeroizing;
     about = "Local capture and selected credential delivery for KeePass",
     after_help = "Secrets are entered locally and hidden. Attachments are copied whole and originals are kept by default."
 )]
+#[command(
+    disable_help_flag = true,
+    arg(clap::Arg::new("help").long("help").global(true).action(clap::ArgAction::Help).help("Print help"))
+)]
 struct Cli {
+    /// Show diagnostic context on stderr.
+    #[arg(short = 'v', long, global = true)]
+    verbose: bool,
     /// Select the personal (life) or developer (tech) database
     #[arg(long, global = true, value_enum)]
     scope: Option<Scope>,
@@ -260,7 +267,14 @@ fn prompt_input(label: &str, masked: bool) -> Result<Option<Zeroizing<String>>> 
 
 fn run() -> Result<()> {
     ensure!(cfg!(target_os = "macos"), "kee supports macOS only");
-    let Cli { scope, command } = Cli::parse();
+    let Cli {
+        scope,
+        command,
+        verbose,
+    } = Cli::parse();
+    if verbose && let Ok(path) = config::state_dir() {
+        eprintln!("Kee state directory: {}", path.display());
+    }
     let required_scope = || scope.context("Choose a database with --scope life or --scope tech");
     match command {
         Commands::Read {

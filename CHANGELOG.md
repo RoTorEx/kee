@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- Add a foreground macOS credential session prototype with review of requester
+  labels and aliases before one unlock for a verified service.
+- Show binding destinations and registered recipients with `kee mappings`.
+- Record credential requests and authorization decisions in private local
+  history, available through `kee audit`.
+
 ## [0.2.6] - 2026-12-05
 
 

@@ -60,7 +60,9 @@ save and checks the installed database version under the catalog lock. See the
 identity; `vault.rs` owns merge, preservation, backup, commit and Trash;
 `config.rs` owns the Kee home and its database and release settings; `read.rs` owns the separate dev
 catalog, selected-value delivery and native Terminal unlock IPC. `business/read.md`
-defines read authentication and its security boundary. `update.rs` and `tools/`
+defines read authentication and its security boundary. `session.rs` owns the
+foreground macOS session prototype, `mappings.rs` and `audit.rs` own local
+mapping and history. See [credential sessions](business/session.md). `update.rs` and `tools/`
 own delivery.
 
 The Kee home owns local settings, access catalogs, encrypted backups and the
@@ -70,9 +72,10 @@ packaged binaries can be shared without publishing machine-specific paths.
 
 ## Boundaries
 
-This CLI does not classify or split captured files, scan the machine, rotate
-credentials, cache master passwords or isolate an agent from same-user malware.
-The caller loads ordinary project configuration; read overlays selected variables using stable catalog aliases. UUID bindings
+Capture preserves whole files and leaves machine inventory, rotations and
+workload isolation with their owners. Each unlock reads the vault with a
+fresh password. The caller loads ordinary project configuration and read
+overlays selected variables using stable catalog aliases. UUID bindings
 survive moving or renaming entries within their database.
 It neither migrates the existing personal vault nor creates a real dev vault.
 Whole-file capture stays unchanged during the consolidation in TASK.md.

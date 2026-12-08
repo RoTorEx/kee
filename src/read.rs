@@ -34,10 +34,10 @@ use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
 const MAX_FRAME: usize = 1_048_576;
-const MAX_VALUE: usize = 65_536;
-const MAX_TOTAL: usize = 128 * 1024;
+pub(crate) const MAX_VALUE: usize = 65_536;
+pub(crate) const MAX_TOTAL: usize = 128 * 1024;
 const MAX_BINDINGS: usize = 8;
-type Values = Vec<Zeroizing<Vec<u8>>>;
+pub(crate) type Values = Vec<Zeroizing<Vec<u8>>>;
 pub type Selection = Vec<(String, Binding)>;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -313,7 +313,7 @@ fn catalog_parent(path: &Path) -> &Path {
 }
 
 impl Binding {
-    fn locator(&self) -> &str {
+    pub(crate) fn locator(&self) -> &str {
         self.entry_uuid.as_deref().unwrap_or(&self.entry)
     }
 

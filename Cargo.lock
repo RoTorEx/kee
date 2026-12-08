@@ -690,6 +690,7 @@ dependencies = [
  "chrono",
  "clap",
  "console",
+ "core-foundation-sys",
  "crossterm",
  "flate2",
  "fs2",

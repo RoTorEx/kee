@@ -85,12 +85,30 @@ unlocking the database.
 By default the hidden password prompt is in the current local TTY.
 `--terminal` opens one native Terminal window for the entire selection. Both
 interactive prompts show the mapping and the consumer executable's name before
-the master password. Kee holds no unlock cache. `--password-stdin` requires a
+the master password. Each one-shot read unlocks independently. `--password-stdin` requires a
 private pipe from a trusted caller. Exact `match` also supports that flag.
 
 Keep the catalog and consumer trusted. Code running in the consumer can read
 its own environment and can disclose received values. See
 [the read contract](business/read.md).
+
+## Inspect mappings and request history
+
+```sh
+kee mappings
+kee mappings --filter report-service --json
+kee mappings --scope tech --details
+kee audit
+```
+
+Mappings show aliases, output variables or stdin, and registered session
+profiles. Request history includes the caller, recipient, time and decision.
+Kee stores it in a private local file with indefinite retention.
+
+The foreground macOS session prototype authorizes one credential group for
+a verified service. Its terminal review shows the reported requester
+sessions, selected aliases and verified recipient before password entry.
+See the [session setup, fixture and trust boundaries](business/session.md).
 
 ## Install and update
 

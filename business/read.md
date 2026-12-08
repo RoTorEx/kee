@@ -101,9 +101,9 @@ separate operations. Add `--terminal` when the caller has no controlling TTY.
 | 131072 bytes | Combined selected values | Fail before spawning the consumer |
 | 1048576 bytes | IPC frame allocation ceiling, accounting for JSON byte arrays | Oversized frame rejected before allocation |
 
-No master cache, background unlock service or persistent mounted vault is used.
-The helper exits after delivery. A running consumer retains its token; closing
-Terminal or expiry of the prompt budget does not revoke an issued token.
+The one-shot helper exits after delivery. A running consumer retains its
+issued token across Terminal closure and prompt expiry. The [foreground
+session prototype](session.md) has its own lifetime and recipient check.
 
 ## Local lookup benchmark
 

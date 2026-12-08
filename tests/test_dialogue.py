@@ -58,10 +58,10 @@ class Terminal:
 
 
 @contextmanager
-def terminal(args, home, columns=46):
+def terminal(args, home, columns=46, binary=BIN):
     pid, fd = pty.fork()
     if pid == 0:
-        os.execve(BIN, [str(BIN), *args], dict(os.environ, KEE_HOME=str(home)))
+        os.execve(binary, [str(binary), *args], dict(os.environ, KEE_HOME=str(home)))
     try:
         tty = Terminal(fd)
         tty.resize(columns)

@@ -31,6 +31,9 @@ uuid = { version = "1", features = ["v4"] }
 xmltree = "0.11"
 zeroize = "1"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation-sys = "0.8.7"
+
 [profile.release]
 lto = true
 strip = true

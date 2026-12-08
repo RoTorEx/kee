@@ -252,6 +252,7 @@ fn read_batch_starts_one_consumer_only_after_all_values_resolve() {
             .arg(&catalog)
             .args(["--password-stdin"])
             .args(args)
+            .env("KEE_HOME", dir.path())
             .env("TOKEN_FIRST", "old-value")
             .env("MASTER_PASSWORD", "inherited-sentinel")
             .env("UNRELATED_CONFIG", "retained")
@@ -309,6 +310,37 @@ fn read_batch_starts_one_consumer_only_after_all_values_resolve() {
     assert!(uuid::Uuid::parse_str(std::str::from_utf8(&identified.stdout).unwrap().trim()).is_ok());
     assert!(identified.stderr.is_empty());
     assert_eq!(fs::read(&vault).unwrap(), source);
+
+    let history = fs::read_to_string(dir.path().join("audit.jsonl")).unwrap();
+    for private in [
+        MASTER,
+        "synthetic-first",
+        "synthetic-second",
+        "synthetic-unmapped-value",
+    ] {
+        assert!(
+            !history.contains(private),
+            "Credential material reached the audit log"
+        );
+    }
+    let events: Vec<serde_json::Value> = history
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event["outcome"] == "authorized")
+            .count(),
+        1
+    );
+    assert_eq!(events[1]["recipient"], "sh");
+    assert_eq!(events[1]["aliases"], serde_json::json!(["first", "second"]));
+    assert!(
+        events
+            .iter()
+            .any(|event| event["outcome"] == "aborted" && event["unmatched_alias_count"] == 1)
+    );
 }
 
 #[test]

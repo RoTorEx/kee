@@ -15,8 +15,9 @@ use crossterm::{
     terminal::{Clear, ClearType},
 };
 use kee::{
+    audit::{self, Attempt},
     config::{self, Config, Scope},
-    read, ui, vault,
+    mappings, read, ui, vault,
 };
 use std::{
     ffi::OsString,
@@ -49,6 +50,33 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Show which credential aliases are bound to outputs and session recipients
+    Mappings {
+        /// Explicit metadata-only alias map (default: the scope's catalog)
+        #[arg(long)]
+        catalog: Option<PathBuf>,
+        /// Match an alias, destination, or session profile
+        #[arg(long)]
+        filter: Option<String>,
+        /// Include source entry locators and field or attachment names
+        #[arg(long)]
+        details: bool,
+        /// Emit metadata as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show the local credential request history as JSON lines
+    Audit,
+    /// Start a foreground credential session for one registered macOS recipient
+    #[cfg(target_os = "macos")]
+    Session {
+        /// Profile in session-profiles.json under the Kee home
+        profile: String,
+        /// Maximum time after a successful unlock, in seconds
+        #[arg(long, default_value_t = kee::session::DEFAULT_TTL_SECONDS,
+              value_parser = clap::value_parser!(u64).range(1..=kee::session::MAX_TTL_SECONDS))]
+        ttl_seconds: u64,
+    },
     /// Deliver named secrets to one command, without printing values
     Read {
         #[arg(value_name = "NAME", num_args = 1..=8, required_unless_present = "list", conflicts_with = "list")]
@@ -277,6 +305,32 @@ fn run() -> Result<()> {
     }
     let required_scope = || scope.context("Choose a database with --scope life or --scope tech");
     match command {
+        Commands::Mappings {
+            catalog,
+            filter,
+            details,
+            json,
+        } => {
+            mappings::print(
+                scope.unwrap_or(Scope::Tech),
+                catalog.as_deref(),
+                filter.as_deref(),
+                details,
+                json,
+            )?;
+        }
+        Commands::Audit => audit::Log::local()?.print()?,
+        #[cfg(target_os = "macos")]
+        Commands::Session {
+            profile,
+            ttl_seconds,
+        } => {
+            ensure!(
+                !matches!(scope, Some(Scope::Life)),
+                "Kee sessions use the tech scope"
+            );
+            kee::session::serve(&profile, ttl_seconds)?;
+        }
         Commands::Read {
             names,
             catalog,
@@ -290,29 +344,48 @@ fn run() -> Result<()> {
             command,
         } => {
             read::disable_core_dumps()?;
-            let (catalog, config) = if let Some(scope) = scope {
-                let config = Config::load(scope)?;
-                let path = match catalog {
-                    Some(path) => path,
-                    None => scope.catalog_path()?,
-                };
-                let catalog = read::Catalog::load(&path)?;
-                ensure!(
-                    catalog.database == config.database
-                        || catalog
-                            .database
-                            .canonicalize()
-                            .is_ok_and(|path| path == config.database),
-                    "Access catalog database does not match --scope {scope}"
-                );
-                (catalog, config)
+            let loaded = (|| -> Result<_> {
+                if let Some(scope) = scope {
+                    let config = Config::load(scope)?;
+                    let path = match catalog {
+                        Some(path) => path,
+                        None => scope.catalog_path()?,
+                    };
+                    let catalog = read::Catalog::load(&path)?;
+                    ensure!(
+                        catalog.database == config.database
+                            || catalog
+                                .database
+                                .canonicalize()
+                                .is_ok_and(|path| path == config.database),
+                        "Access catalog database does not match --scope {scope}"
+                    );
+                    Ok((catalog, config))
+                } else {
+                    let path = catalog
+                        .context("Choose --scope life, --scope tech, or an explicit --catalog")?;
+                    let catalog = read::Catalog::load(&path)?;
+                    let config = catalog.config();
+                    Ok((catalog, config))
+                }
+            })();
+            let attempt = if list || identify || command.is_empty() {
+                None
             } else {
-                let path = catalog
-                    .context("Choose --scope life, --scope tech, or an explicit --catalog")?;
-                let catalog = read::Catalog::load(&path)?;
-                let config = catalog.config();
-                (catalog, config)
+                let mut request = audit::Request::new(
+                    "read",
+                    scope.map_or_else(|| "catalog".to_owned(), |scope| scope.to_string()),
+                    Vec::new(),
+                    audit::program_name(Path::new(&command[0])),
+                );
+                request.record_aliases(&names, |name| {
+                    loaded
+                        .as_ref()
+                        .is_ok_and(|(catalog, _)| catalog.secrets.contains_key(name))
+                });
+                Some(Attempt::begin(request)?)
             };
+            let (catalog, config) = loaded?;
             if list {
                 ensure!(
                     command.is_empty(),
@@ -376,6 +449,9 @@ fn run() -> Result<()> {
                     .context("Unexpected entry identifier")?;
                 println!("{id}");
             } else {
+                attempt
+                    .context("Missing credential request receipt")?
+                    .authorize()?;
                 std::process::exit(read::execute(&selection, data, &command)?);
             }
         }
@@ -388,12 +464,28 @@ fn run() -> Result<()> {
         } => {
             let destination = transfer::Destination::new(target, credential, file)?;
             let scope = required_scope()?;
-            let config = Config::load(scope)?;
-            let catalog = read::Catalog::load(&scope.catalog_path()?)?;
-            ensure!(
-                catalog.database.canonicalize()? == config.database.canonicalize()?,
-                "Access catalog belongs to a different database"
+            let loaded = (|| -> Result<_> {
+                let config = Config::load(scope)?;
+                let catalog = read::Catalog::load(&scope.catalog_path()?)?;
+                ensure!(
+                    catalog.database.canonicalize()? == config.database.canonicalize()?,
+                    "Access catalog belongs to a different database"
+                );
+                Ok((config, catalog))
+            })();
+            let mut request = audit::Request::new(
+                "transfer",
+                scope.to_string(),
+                Vec::new(),
+                destination.description(),
             );
+            request.record_aliases(std::slice::from_ref(&source), |name| {
+                loaded
+                    .as_ref()
+                    .is_ok_and(|(_, catalog)| catalog.secrets.contains_key(name))
+            });
+            let attempt = Attempt::begin(request)?;
+            let (config, catalog) = loaded?;
             let mut binding = catalog
                 .secrets
                 .get(&source)
@@ -411,6 +503,7 @@ fn run() -> Result<()> {
             } else {
                 read::interactive_values(&config, &selection, false)?
             };
+            attempt.authorize()?;
             destination.install(&data[0])?;
             println!(
                 "Installed encrypted credential at {}",

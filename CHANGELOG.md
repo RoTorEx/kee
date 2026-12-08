@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-08
+
+
 - Add a foreground macOS credential session with review of requester
   labels and aliases before one unlock for a verified service.
 - Require a protected macOS session installation and revoke approvals on

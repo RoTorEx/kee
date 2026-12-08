@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 use std::{
     fmt, fs, io,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 pub const DEFAULT_CLI: &str = "/Applications/KeePassXC.app/Contents/MacOS/keepassxc-cli";
@@ -105,7 +105,11 @@ pub fn private_dir(path: &std::path::Path) -> Result<()> {
 }
 
 fn config_document() -> Result<Map<String, Value>> {
-    match fs::read(state_dir()?.join("config.json")) {
+    config_document_from(&state_dir()?)
+}
+
+fn config_document_from(dir: &Path) -> Result<Map<String, Value>> {
+    match fs::read(dir.join("config.json")) {
         Ok(raw) => serde_json::from_slice(&raw).context("Invalid kee configuration"),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Map::new()),
         Err(error) => Err(error).context("Cannot read kee configuration"),
@@ -136,7 +140,11 @@ pub fn release_repo() -> Result<String> {
 
 impl Config {
     pub fn load(scope: Scope) -> Result<Self> {
-        let document = config_document()?;
+        Self::load_from(&state_dir()?, scope)
+    }
+
+    pub(crate) fn load_from(dir: &Path, scope: Scope) -> Result<Self> {
+        let document = config_document_from(dir)?;
         let selected = document
             .get("scopes")
             .and_then(|scopes| {
@@ -151,11 +159,16 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<()> {
-        ensure!(self.database.is_file(), "Database file does not exist");
+        self.validate_vault()?;
         ensure!(
             self.cli.is_file(),
             "Install KeePassXC in /Applications or set --cli"
         );
+        Ok(())
+    }
+
+    pub(crate) fn validate_vault(&self) -> Result<()> {
+        ensure!(self.database.is_file(), "Database file does not exist");
         if let Some(path) = &self.key_file {
             ensure!(path.is_file(), "Key file does not exist");
         }

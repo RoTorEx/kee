@@ -55,6 +55,9 @@ enum Commands {
         /// Explicit metadata-only alias map (default: the scope's catalog)
         #[arg(long)]
         catalog: Option<PathBuf>,
+        /// Read metadata from a credential session policy directory
+        #[arg(long, conflicts_with = "catalog")]
+        policy_dir: Option<PathBuf>,
         /// Match an alias, destination, or session profile
         #[arg(long)]
         filter: Option<String>,
@@ -70,8 +73,11 @@ enum Commands {
     /// Start a foreground credential session for one registered macOS recipient
     #[cfg(target_os = "macos")]
     Session {
-        /// Profile in session-profiles.json under the Kee home
+        /// Profile in the protected session-profiles.json
         profile: String,
+        /// Root-owned directory with the vault selection, catalog, and profiles
+        #[arg(long, default_value = kee::session::DEFAULT_POLICY_DIR)]
+        policy_dir: PathBuf,
         /// Maximum time after a successful unlock, in seconds
         #[arg(long, default_value_t = kee::session::DEFAULT_TTL_SECONDS,
               value_parser = clap::value_parser!(u64).range(1..=kee::session::MAX_TTL_SECONDS))]
@@ -307,6 +313,7 @@ fn run() -> Result<()> {
     match command {
         Commands::Mappings {
             catalog,
+            policy_dir,
             filter,
             details,
             json,
@@ -314,6 +321,7 @@ fn run() -> Result<()> {
             mappings::print(
                 scope.unwrap_or(Scope::Tech),
                 catalog.as_deref(),
+                policy_dir.as_deref(),
                 filter.as_deref(),
                 details,
                 json,
@@ -323,13 +331,14 @@ fn run() -> Result<()> {
         #[cfg(target_os = "macos")]
         Commands::Session {
             profile,
+            policy_dir,
             ttl_seconds,
         } => {
             ensure!(
                 !matches!(scope, Some(Scope::Life)),
                 "Kee sessions use the tech scope"
             );
-            kee::session::serve(&profile, ttl_seconds)?;
+            kee::session::serve(&profile, ttl_seconds, &policy_dir)?;
         }
         Commands::Read {
             names,

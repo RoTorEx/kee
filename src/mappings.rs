@@ -39,8 +39,8 @@ struct Profiles {
     profiles: BTreeMap<String, Profile>,
 }
 
-pub(crate) fn profiles() -> Result<BTreeMap<String, Profile>> {
-    let path = config::state_dir()?.join("session-profiles.json");
+pub(crate) fn profiles_from(dir: &Path) -> Result<BTreeMap<String, Profile>> {
+    let path = dir.join("session-profiles.json");
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
@@ -74,11 +74,20 @@ struct Mapping<'a> {
 pub fn print(
     scope: Scope,
     explicit_catalog: Option<&Path>,
+    policy_dir: Option<&Path>,
     filter: Option<&str>,
     details: bool,
     json: bool,
 ) -> Result<()> {
-    let default_catalog = scope.catalog_path()?;
+    let default_catalog = if let Some(dir) = policy_dir {
+        ensure!(
+            matches!(scope, Scope::Tech),
+            "Session policies use the tech scope"
+        );
+        dir.join("access.json")
+    } else {
+        scope.catalog_path()?
+    };
     let catalog_path = explicit_catalog.unwrap_or(&default_catalog);
     let catalog = Catalog::load(catalog_path)?;
     let profiles = if matches!(scope, Scope::Tech)
@@ -88,7 +97,7 @@ pub fn print(
                     .canonicalize()
                     .is_ok_and(|path| path == default)
             })) {
-        profiles()?
+        profiles_from(&policy_dir.map_or_else(config::state_dir, |dir| Ok(dir.to_path_buf()))?)?
     } else {
         BTreeMap::new()
     };

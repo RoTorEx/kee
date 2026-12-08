@@ -100,19 +100,60 @@ temporary vault were removed after the trials.
 [Automated macOS checks](../../tests/test_session.py) ·
 [Synthetic service](../../examples/session_fixture.rs)
 
-## Limits relevant to deployment
+## Limits of the initial prototype
 
 - The verified boundary is the tested IPC path. A deployment needs a trusted
   installation, a recipient identity that survives legitimate updates, and
   protection for the operator's prompt and the recipient's dependencies.
   The reported label remains advisory unless the caller adds an authenticated
   session identity.
-- The timer includes time spent asleep. Screen lock currently leaves the
-  session's TTL running. Automatic revocation on screen lock needs a
-  supported platform signal and tests for lock, wake and user switching.
+- The timer includes time spent asleep. In the initial experiment, screen
+  lock left the session's TTL running.
   Apple's guidance discusses GUI-session protected-data availability as a
   possible signal with its own semantics. [Apple Developer Technical Support](https://developer.apple.com/forums/thread/850327)
 - Page locking covers the cache buffer. Unlock and recipient code also handle
   temporary plaintext, so whole-flow inspection of live memory and crash
   diagnostics remains open. Credentials already handed to a recipient have
   their own lifetime under the provider and consumer.
+
+## Follow-up hardening
+
+The regular session command now validates a root-owned executable and
+policy hierarchy. It rejects symlinks, group or other write bits, and ACLs
+that grant mutation. The protected policy binds each alias by UUID and
+keeps vault selection separate from the user's writable Kee home. The
+operator still needs to launch the known installed binary from a trusted
+terminal.
+
+The AppKit monitor uses the local graphical security session and current
+console UID. It tracks protected-data availability, sleep and wake, and
+user-session changes. The broker revokes a grant when the state changes or
+observations go stale. A transition during password entry invalidates that
+approval. Protected-data state describes the keybag, so the exact response
+to physical screen lock still needs verification on the deployment Mac.
+[Apple security session attributes](https://developer.apple.com/documentation/security/sessionattributebits) ·
+[AppKit protected-data notification](https://developer.apple.com/documentation/appkit/nsapplicationprotecteddatawillbecomeunavailablenotification) ·
+[AppKit sleep notification](https://developer.apple.com/documentation/appkit/nsworkspace/willsleepnotification)
+
+- The normal session command refused a user-owned build before displaying the
+  password prompt. Tests also checked a system-owned executable, a symlink,
+  and a file with a write grant in its ACL.
+- Synthetic desktop events exercised loss of availability, return to the
+  desktop, a transition while password entry was in progress, and a delayed
+  sample. Each invalidated prior approval.
+- On the live Apple Silicon GUI session, the native AppKit monitor supported
+  a synthetic Gmail unread-headers read. The existing Cockpit read handler
+  ran against a fake HTTP transport gated by the signed Kee fixture. It waited
+  while locked, returned one test header through two GET calls after unlock,
+  and waited again after manual lock. Suspending only the fixture process
+  for 800 milliseconds also revoked its prior authorization on resume.
+
+The hardened Kee checkout passed `make check` with 30 Rust and 11 Python
+tests. Cockpit's existing suite passed 34 tests.
+
+The live trial used the debug fixture and the active desktop. A run through
+an installed root-owned broker, physical screen lock and sleep/wake, and
+protection of a deployed consumer remain open. The existing Cockpit command
+launches Python from the user's checkout and requests one-shot environment
+delivery. A real session adapter needs a protected read-only consumer before
+it receives production credentials. [Current session contract](../../business/session.md)

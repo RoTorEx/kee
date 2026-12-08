@@ -1,11 +1,15 @@
+mod desktop;
+mod policy;
 mod signing;
 
 use crate::{
     audit::{self, Caller, Log, Request, valid_label},
-    config::{Config, Scope},
-    mappings, read,
+    config::Config,
+    read,
 };
 use anyhow::{Context, Result, anyhow, ensure};
+use desktop::{Desktop, Gate};
+use policy::Policy;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use signing::Peer;
 use std::{
@@ -32,6 +36,7 @@ const MAX_METADATA: usize = 4096;
 const MAX_PENDING: usize = 16;
 pub const DEFAULT_TTL_SECONDS: u64 = 7200;
 pub const MAX_TTL_SECONDS: u64 = 14_400;
+pub const DEFAULT_POLICY_DIR: &str = policy::DEFAULT_DIR;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -130,12 +135,13 @@ fn tick() -> Result<Duration> {
 
 struct Lease {
     expires: Duration,
+    generation: u64,
     bytes: Zeroizing<Vec<u8>>,
     lengths: Vec<usize>,
 }
 
 impl Lease {
-    fn new(values: read::Values, ttl: Duration) -> Result<Self> {
+    fn new(values: read::Values, ttl: Duration, generation: u64) -> Result<Self> {
         let length = values.iter().map(|value| value.len()).sum();
         let expires = tick()? + ttl;
         let mut bytes = Zeroizing::new(vec![0; length]);
@@ -154,6 +160,7 @@ impl Lease {
         }
         Ok(Self {
             expires,
+            generation,
             bytes,
             lengths,
         })
@@ -190,6 +197,7 @@ struct Broker {
     lifecycle: Request,
     cdhash: String,
     state: Mutex<State>,
+    desktop: Mutex<Gate>,
 }
 
 impl Broker {
@@ -200,12 +208,38 @@ impl Broker {
     }
 
     fn expire(&self, state: &mut State) -> Result<()> {
-        if let Some(lease) = &state.lease
-            && tick()? >= lease.expires
-        {
+        let Some(lease) = &state.lease else {
+            return Ok(());
+        };
+        let outcome = if self.active_generation() != Some(lease.generation) {
+            Some("revoked_desktop")
+        } else if tick()? >= lease.expires {
+            Some("expired")
+        } else {
+            None
+        };
+        if let Some(outcome) = outcome {
             state.lease = None;
-            self.log.append(&self.lifecycle, "expired")?;
+            self.log.append(&self.lifecycle, outcome)?;
         }
+        Ok(())
+    }
+
+    fn active_generation(&self) -> Option<u64> {
+        self.desktop.lock().ok()?.active_generation(tick().ok()?)
+    }
+
+    fn sample_desktop(&self, sample: (u64, bool)) {
+        if let (Ok(mut desktop), Ok(now)) = (self.desktop.lock(), tick()) {
+            desktop.record(sample, now);
+        }
+    }
+
+    fn confirm_generation(&self, generation: u64) -> Result<()> {
+        ensure!(
+            self.active_generation() == Some(generation),
+            "The macOS desktop changed during approval. Review the request again."
+        );
         Ok(())
     }
 
@@ -331,6 +365,9 @@ impl Broker {
     }
 
     fn unlock(&self, config: &Config, selection: &read::Selection, ttl: Duration) -> Result<()> {
+        let generation = self
+            .active_generation()
+            .context("Unlock requires the active macOS desktop with protected data available")?;
         let pending = {
             let mut state = self.state()?;
             self.expire(&mut state)?;
@@ -357,10 +394,15 @@ impl Broker {
             "Approve this recipient and group for {} seconds by entering the vault password.",
             ttl.as_secs()
         );
-        let values = read::interactive_values(config, selection, false)?;
+        let values = read::read_with_password_retry(config, selection, false, None, || {
+            self.confirm_generation(generation)?;
+            read::prompt(false)
+        })?;
         let mut state = self.state()?;
-        let lease = Lease::new(values, ttl)?;
+        self.confirm_generation(generation)?;
+        let lease = Lease::new(values, ttl, generation)?;
         self.log.append(&self.lifecycle, "unlocked")?;
+        self.confirm_generation(generation)?;
         state.pending.clear();
         state.lease = Some(lease);
         eprintln!("Unlocked · {}s", ttl.as_secs());
@@ -368,7 +410,40 @@ impl Broker {
     }
 }
 
-pub fn serve(profile_name: &str, ttl_seconds: u64) -> Result<()> {
+pub fn serve(profile_name: &str, ttl_seconds: u64, policy_dir: &Path) -> Result<()> {
+    check_launch(ttl_seconds)?;
+    let policy = Policy::load(policy_dir, profile_name)?;
+    let desktop = Desktop::start()?;
+    serve_with_desktop(profile_name, ttl_seconds, policy, || desktop.sample())
+}
+
+/// Exercise the broker with synthetic inputs in the separately signed debug fixture.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn serve_fixture(
+    profile_name: &str,
+    ttl_seconds: u64,
+    desktop_state: Option<&Path>,
+) -> Result<()> {
+    check_launch(ttl_seconds)?;
+    let policy = Policy::read(&crate::config::state_dir()?, profile_name)?;
+    if let Some(path) = desktop_state {
+        serve_with_desktop(profile_name, ttl_seconds, policy, || {
+            fs::read_to_string(path)
+                .ok()
+                .and_then(|line| {
+                    let (generation, active) = line.trim().split_once(' ')?;
+                    Some((generation.parse().ok()?, active == "active"))
+                })
+                .unwrap_or_default()
+        })
+    } else {
+        let desktop = Desktop::start()?;
+        serve_with_desktop(profile_name, ttl_seconds, policy, || desktop.sample())
+    }
+}
+
+fn check_launch(ttl_seconds: u64) -> Result<()> {
     ensure!(
         io::stdin().is_terminal() && io::stderr().is_terminal(),
         "Start Kee session in a local terminal"
@@ -378,22 +453,19 @@ pub fn serve(profile_name: &str, ttl_seconds: u64) -> Result<()> {
         "Invalid Kee session lifetime"
     );
     read::disable_core_dumps()?;
-    signing::check_self()?;
-    let config = Config::load(Scope::Tech)?;
-    config.validate()?;
-    let catalog = read::Catalog::load(&Scope::Tech.catalog_path()?)?;
-    ensure!(
-        catalog.database.canonicalize()? == config.database.canonicalize()?,
-        "Session catalog belongs to a different database"
-    );
-    let profile = mappings::profiles()?
-        .remove(profile_name)
-        .context("Unknown Kee session profile")?;
-    ensure!(
-        profile.aliases.iter().all(|alias| valid_label(alias)),
-        "Invalid session alias"
-    );
-    let selection = profile.selection(&catalog)?;
+    signing::check_self()
+}
+
+fn serve_with_desktop(
+    profile_name: &str,
+    ttl_seconds: u64,
+    Policy {
+        config,
+        selection,
+        profile,
+    }: Policy,
+    mut sample: impl FnMut() -> (u64, bool),
+) -> Result<()> {
     let session_id = Uuid::new_v4().to_string();
     let mut lifecycle = audit::Request::new(
         "session",
@@ -408,6 +480,7 @@ pub fn serve(profile_name: &str, ttl_seconds: u64) -> Result<()> {
         lifecycle,
         cdhash: profile.cdhash,
         state: Mutex::default(),
+        desktop: Mutex::default(),
     };
     let directory = tempfile::Builder::new()
         .prefix("kee-session-")
@@ -420,6 +493,7 @@ pub fn serve(profile_name: &str, ttl_seconds: u64) -> Result<()> {
     eprintln!("Kee session · {session_id}");
     eprintln!("Session socket · {}", path.display());
     eprintln!("Recipient · {profile_name}");
+    broker.sample_desktop(sample());
     let stop = AtomicBool::new(false);
     thread::scope(|thread| {
         let worker = thread.spawn(|| {
@@ -430,12 +504,21 @@ pub fn serve(profile_name: &str, ttl_seconds: u64) -> Result<()> {
             }
             result
         });
-        let console = broker.console(&config, &selection, Duration::from_secs(ttl_seconds));
+        let console =
+            thread.spawn(|| broker.console(&config, &selection, Duration::from_secs(ttl_seconds)));
+        while !console.is_finished() {
+            broker.sample_desktop(sample());
+            thread::sleep(Duration::from_millis(20));
+        }
         stop.store(true, Ordering::Release);
         let worker = worker
             .join()
             .map_err(|_| anyhow!("Kee session listener panicked"));
         let cleanup = broker.close("stopped");
-        console.and(cleanup).and(worker?)
+        console
+            .join()
+            .map_err(|_| anyhow!("Kee session console panicked"))?
+            .and(cleanup)
+            .and(worker?)
     })
 }

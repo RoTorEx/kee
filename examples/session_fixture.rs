@@ -28,6 +28,14 @@ mod macos {
 
     #[derive(Subcommand)]
     enum Command {
+        #[cfg(debug_assertions)]
+        Broker {
+            profile: String,
+            #[arg(long)]
+            ttl_seconds: u64,
+            #[arg(long)]
+            desktop_state: Option<PathBuf>,
+        },
         Seed {
             root: PathBuf,
             cdhash: String,
@@ -149,6 +157,12 @@ mod macos {
     pub fn run() -> Result<()> {
         read::disable_core_dumps()?;
         match Cli::parse().command {
+            #[cfg(debug_assertions)]
+            Command::Broker {
+                profile,
+                ttl_seconds,
+                desktop_state,
+            } => session::serve_fixture(&profile, ttl_seconds, desktop_state.as_deref()),
             Command::Seed { root, cdhash } => seed(&root, &cdhash),
             Command::Serve {
                 socket,

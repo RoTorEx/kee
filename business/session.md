@@ -6,10 +6,14 @@ Kee owns the session. A service uses the same local acquisition protocol
 regardless of which agent or other caller requested its operation. The service
 can return the operation's result to that caller.
 
-The prototype serves one profile from `session-profiles.json` in the Kee home.
-A profile names a recipient, pins the CDHash of its native executable, and lists
-the exact aliases it can request from the default `tech` catalog. The profile
-name is the key in the `profiles` object.
+The session serves one profile from `session-profiles.json` in a protected
+policy directory. The default is `/Library/Application Support/Kee`. This
+directory also provides `config.json` for the `tech` vault and `access.json`
+for its catalog. Use `--policy-dir PATH` for a different protected directory.
+A profile names a recipient, pins the CDHash of its native executable, and
+lists the exact aliases it can request from that catalog. Bind each session
+alias by entry UUID so the in-process reader can extract it. The profile name
+is the key in the `profiles` object.
 
 ```json
 {
@@ -23,8 +27,11 @@ name is the key in the `profiles` object.
 }
 ```
 
-Start `kee session report-service` in a trusted, local terminal. Kee prints its
-session ID and a temporary socket path. The recipient checks the broker's
+Start `kee session report-service` using the executable from the protected
+installation in a trusted local terminal. Kee checks the executable, the
+three policy files, and their path components for root ownership, safe modes,
+and writable ACL grants. The active console user runs the broker. Kee prints
+the session ID and a temporary socket path. The recipient checks the broker's
 pinned CDHash and requests the profile's aliases in their configured order.
 The first request returns `pending`. Repeated requests create audit entries
 and show as one pending requester per reported session label.
@@ -38,10 +45,10 @@ subsequent callers of that service can use its approved operations until lock.
 
 Both ends validate running code using the peer's Darwin audit token. Session
 executables require Hardened Runtime and an empty entitlement set. An ad hoc
-CDHash identifies one exact build. A trusted installation and trusted adapters
-are deployment decisions. Protect their code, configuration, libraries and
-operator input path. File permissions alone grant other processes of the same
-macOS user access to user-owned files.
+CDHash identifies one exact build. The installation administrator controls the
+executable and policy. The operator uses the known installed path. The recipient
+still needs protected code, configuration, and dependencies. Approval still
+depends on the operator's trusted input path.
 
 The unlock closes the database after extracting the selected values. The
 session stores them in a fixed-size, memory-locked buffer and clears it on
@@ -55,16 +62,24 @@ using this prototype with real credentials.
 | Value | Meaning | Verification |
 |---|---|---|
 | 7,200 seconds by default, up to 14,400 | Work session duration counted from unlock on a monotonic clock that includes sleep | Synthetic short-expiry session |
+| 500 milliseconds | Maximum age of the desktop state sample. The broker revokes an existing grant after a stale sample even if the desktop is active when sampling resumes. | Observer stall test |
 | One profile and one to eight text aliases, or one attachment | One approved recipient and bounded selection per foreground process | Approved group and refused alias tests |
 | 16 pending requester labels | Bound the review list while the session is locked | Repeated labels share a review row and retain their individual audit entries |
 
 `status` displays the live window or a pending count. `lock` clears the group
 and queue. The next request waits for explicit local unlock. `quit`, EOF and
 process termination end the session. A newly started process starts locked.
-Logout ends a session when its controlling terminal closes. Sleep consumes
-the remaining lifetime. Screen lock by itself currently leaves the lifetime
-running. A credential already delivered has the lifetime its provider and
-consumer give it.
+Logout ends a session when its controlling terminal closes.
+
+A local graphical security session and recent active desktop state are
+required to approve a request and send values. AppKit observes protected-data
+availability, system and display sleep and wake, and user session switches.
+Kee revokes the grant when an observed desktop transition changes its
+generation. The same check applies before and after password entry. Returning
+to the desktop requires a new unlock. Screen-lock coverage follows the
+protected-data and workspace signals that macOS actually delivers.
+A credential already delivered has the lifetime its provider and consumer give it.
+[Verification limits](../docs/research/credential-sessions.md#follow-up-hardening)
 
 The macOS fixture uses its own encrypted KDBX and two synthetic credentials.
 A separate signed process confirms the received values and returns a status.
@@ -77,7 +92,8 @@ aliases, lock, expiry, process restart, and auditing before delivery.
 destination environment variable or stdin, and registered session profiles
 using the default catalog. Use `--filter` for a case-insensitive alias,
 destination or profile search. `--scope life` and `--catalog PATH` select
-other catalogs. In a one-shot read the caller supplies the executable.
+other catalogs. Use `--policy-dir PATH` to see the aliases and recipients from
+a protected session policy. In a one-shot read the caller supplies the executable.
 
 `--details` adds entry locators and exact field or attachment names.
 `--json` emits the selected columns for scripting. These views read catalog

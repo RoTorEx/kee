@@ -108,7 +108,8 @@ Kee stores it in a private local file with indefinite retention.
 The foreground macOS session prototype authorizes one credential group for
 a verified service. Its terminal review shows the reported requester
 sessions, selected aliases and verified recipient before password entry.
-See the [session setup, fixture and trust boundaries](business/session.md).
+See the [session setup, fixture and trust boundaries](business/session.md)
+and the [research and verification report](docs/research/credential-sessions.md).
 
 ## Install and update
 

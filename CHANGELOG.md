@@ -6,6 +6,8 @@
   labels and aliases before one unlock for a verified service.
 - Require a protected macOS session installation and revoke approvals on
   desktop transitions or stale desktop observations.
+- Expose the protected path check to native recipients and let the synthetic
+  fixture seed a selected profile and alias group.
 - Show binding destinations and registered recipients with `kee mappings`.
 - Record credential requests and authorization decisions in private local
   history, available through `kee audit`.

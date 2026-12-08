@@ -43,6 +43,12 @@ approves the recipient and group until expiry or lock. The session label
 comes from the service. Permission follows the verified recipient, so
 subsequent callers of that service can use its approved operations until lock.
 
+Native consumers can use `kee::session::acquire` for the verified local
+exchange and `require_protected_file` to validate their protected executable
+and policy paths. The debug example can seed an alternative profile and alias
+group with `seed --profile NAME --alias NAME`. It reads the synthetic vault
+password and the selected values from private stdin.
+
 Both ends validate running code using the peer's Darwin audit token. Session
 executables require Hardened Runtime and an empty entitlement set. An ad hoc
 CDHash identifies one exact build. The installation administrator controls the

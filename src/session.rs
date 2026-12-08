@@ -10,6 +10,7 @@ use crate::{
 use anyhow::{Context, Result, anyhow, ensure};
 use desktop::{Desktop, Gate};
 use policy::Policy;
+pub use policy::require_protected_file;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use signing::Peer;
 use std::{

@@ -17,7 +17,8 @@ unsafe extern "C" {
     fn kee_writable_acl(path: *const c_char) -> i32;
 }
 
-fn protected(path: &Path) -> Result<()> {
+/// Require a root-owned regular file and an ancestor chain protected from writes.
+pub fn require_protected_file(path: &Path) -> Result<()> {
     ensure!(
         path.is_absolute() && !path.components().any(|part| part == Component::ParentDir),
         "Trusted Kee paths must be absolute and avoid parent traversal"
@@ -59,10 +60,10 @@ impl Policy {
             unsafe { libc::geteuid() } != 0,
             "Run Kee as the desktop user"
         );
-        protected(&std::env::current_exe()?)
+        require_protected_file(&std::env::current_exe()?)
             .context("Kee executable is outside a trusted installation")?;
         for file in ["config.json", "access.json", "session-profiles.json"] {
-            protected(&dir.join(file))?;
+            require_protected_file(&dir.join(file))?;
         }
         Self::read(dir, name)
     }
@@ -108,13 +109,13 @@ mod tests {
 
     #[test]
     fn protected_paths_require_system_ownership_and_reject_links() {
-        protected(Path::new("/usr/bin/true")).unwrap();
+        require_protected_file(Path::new("/usr/bin/true")).unwrap();
         let scratch = tempfile::tempdir().unwrap();
         let policy = scratch.path().join("config.json");
         fs::write(&policy, "{}").unwrap();
-        assert!(protected(&policy).is_err());
+        assert!(require_protected_file(&policy).is_err());
         std::os::unix::fs::symlink("/usr/bin/true", scratch.path().join("link")).unwrap();
-        assert!(protected(&scratch.path().join("link")).is_err());
+        assert!(require_protected_file(&scratch.path().join("link")).is_err());
     }
 
     #[test]

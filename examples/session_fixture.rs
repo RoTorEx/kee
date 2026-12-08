@@ -39,6 +39,10 @@ mod macos {
         Seed {
             root: PathBuf,
             cdhash: String,
+            #[arg(long, default_value = "report-service")]
+            profile: String,
+            #[arg(long = "alias")]
+            aliases: Vec<String>,
         },
         Serve {
             socket: PathBuf,
@@ -69,7 +73,7 @@ mod macos {
         format!("{:x}", digest.finalize())
     }
 
-    fn seed(root: &Path, cdhash: &str) -> Result<()> {
+    fn seed(root: &Path, cdhash: &str, profile: &str, aliases: Vec<String>) -> Result<()> {
         let root = root.canonicalize()?;
         let vault = root.join("synthetic.kdbx");
         let password = read::prompt(true)?;
@@ -77,18 +81,23 @@ mod macos {
         db.config.kdf_config = KdfConfig::Aes { rounds: 10_000 };
         let mut secrets = serde_json::Map::new();
         let mut values = Vec::new();
-        for (index, alias) in ALIASES.iter().enumerate() {
+        let aliases = if aliases.is_empty() {
+            ALIASES.iter().map(|alias| (*alias).to_owned()).collect()
+        } else {
+            aliases
+        };
+        for (index, alias) in aliases.iter().enumerate() {
             let value = read::prompt(true)?;
             let mut root_group = db.root_mut();
             let mut entry = root_group.add_entry();
-            entry.set_unprotected("Title", *alias);
+            entry.set_unprotected("Title", alias);
             entry.set_protected("Input", value.as_str());
             secrets.insert(
                 alias.to_string(),
                 json!({
                     "entry_uuid": entry.id().uuid().to_string(),
                     "env": format!("REPORT_TOKEN_{index}"),
-                    "description": "Synthetic report service credential"
+                    "description": "Synthetic session credential"
                 }),
             );
             values.push(value);
@@ -116,7 +125,7 @@ mod macos {
             &root.join("session-profiles.json"),
             json!({
                 "version": 1,
-                "profiles": {"report-service": {"cdhash": cdhash, "aliases": ALIASES}}
+                "profiles": {(profile): {"cdhash": cdhash, "aliases": aliases}}
             }),
         )
     }
@@ -163,7 +172,12 @@ mod macos {
                 ttl_seconds,
                 desktop_state,
             } => session::serve_fixture(&profile, ttl_seconds, desktop_state.as_deref()),
-            Command::Seed { root, cdhash } => seed(&root, &cdhash),
+            Command::Seed {
+                root,
+                cdhash,
+                profile,
+                aliases,
+            } => seed(&root, &cdhash, &profile, aliases),
             Command::Serve {
                 socket,
                 kee,

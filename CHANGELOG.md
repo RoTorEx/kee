@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- Add a foreground macOS credential session prototype with review of requester
+- Add a foreground macOS credential session with review of requester
   labels and aliases before one unlock for a verified service.
 - Require a protected macOS session installation and revoke approvals on
   desktop transitions or stale desktop observations.
@@ -11,6 +11,8 @@
 - Show binding destinations and registered recipients with `kee mappings`.
 - Record credential requests and authorization decisions in private local
   history, available through `kee audit`.
+- Sign macOS release binaries with Hardened Runtime and include the session
+  setup instructions and catalog example in the archive.
 
 ## [0.2.6] - 2026-12-05
 

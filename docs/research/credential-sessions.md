@@ -56,7 +56,7 @@ The service owns the operation and its return data. The prototype authenticates
 the socket peer through Security.framework using the kernel audit token,
 which identifies the running guest. Apple also documents code requirements
 for an XPC service when packaged service discovery is needed.
-[Darwin signing implementation](../../src/session/signing.rs) ·
+[Darwin signing implementation](https://github.com/RoTorEx/kee/blob/main/src/session/signing.rs) ·
 [Apple guest code validation](https://developer.apple.com/documentation/security/seccodecopyguestwithattributes%28_%3A_%3A_%3A_%3A%29) ·
 [Apple code-signing requirements](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements)
 
@@ -97,8 +97,8 @@ test terminal.
 The committed prototype passed `make check` with 27 Rust tests and 9 Python
 tests plus formatting, lint and whitespace checks. The test service and
 temporary vault were removed after the trials.
-[Automated macOS checks](../../tests/test_session.py) ·
-[Synthetic service](../../examples/session_fixture.rs)
+[Automated macOS checks](https://github.com/RoTorEx/kee/blob/main/tests/test_session.py) ·
+[Synthetic service](https://github.com/RoTorEx/kee/blob/main/examples/session_fixture.rs)
 
 ## Limits of the initial prototype
 
@@ -153,7 +153,8 @@ tests. Cockpit's existing suite passed 34 tests.
 
 The live trial used the debug fixture and the active desktop. A run through
 an installed root-owned broker, physical screen lock and sleep/wake, and
-protection of a deployed consumer remain open. The existing Cockpit command
-launches Python from the user's checkout and requests one-shot environment
-delivery. A real session adapter needs a protected read-only consumer before
-it receives production credentials. [Current session contract](../../business/session.md)
+protection of a deployed consumer remain open. Cockpit has a separate native
+recipient for Gmail metadata through this protocol. Its mock-provider test
+passed, and the production reader refused to run from a user-owned build
+directory. A live read needs the protected installation and the limited Gmail
+consent. [Current session contract](../../business/session.md)

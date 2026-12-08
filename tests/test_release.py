@@ -1,4 +1,7 @@
 import importlib.util
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -13,6 +16,19 @@ spec.loader.exec_module(delivery)
 
 
 class ReleaseTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "darwin", "macOS release signature")
+    def test_artifact_check_rejects_signature_without_hardened_runtime(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "kee"
+            shutil.copyfile("/usr/bin/true", binary)
+            binary.chmod(0o700)
+            subprocess.run(
+                ["/usr/bin/codesign", "--force", "--sign", "-", str(binary)],
+                capture_output=True, check=True,
+            )
+            with self.assertRaisesRegex(ValueError, "requires macOS Hardened Runtime"):
+                delivery.verify_binary(binary)
+
     def test_artifact_check_rejects_an_embedded_build_home(self):
         with tempfile.TemporaryDirectory() as directory:
             binary = Path(directory) / "kee"

@@ -105,7 +105,7 @@ Mappings show aliases, output variables or stdin, and registered session
 profiles. Request history includes the caller, recipient, time and decision.
 Kee stores it in a private local file with indefinite retention.
 
-The foreground macOS session prototype authorizes one credential group for
+The foreground macOS session authorizes one credential group for
 a verified service. Its terminal review shows the reported requester
 sessions, selected aliases and verified recipient before password entry.
 See the [session setup, fixture and trust boundaries](business/session.md)
@@ -142,8 +142,11 @@ Use the lowercase flag value before or after the subcommand. Configure an option
 overrides the database for one entry; supply its key file explicitly if needed.
 
 GitHub releases contain an Apple Silicon archive and `SHA256SUMS`. Verify
-the archive, extract `kee` to the installation path above, and create the same
-symlink. This release is not Apple-notarized. Updating the installed binary:
+the archive against the checksum from the trusted release, extract `kee` to
+the installation path above, and create the same symlink. Kee uses an ad hoc
+Hardened Runtime signature. Session mode also requires the
+[administrator-managed installation](business/session.md#install-a-protected-session).
+To update the ordinary user installation, run
 
 ```sh
 kee update
@@ -208,8 +211,8 @@ Release requires a clean committed tree, runs checks, updates Cargo and lock
 versions, dates the changelog, and creates a dedicated commit and annotated tag.
 It does not publish. `release-push` pushes main and that tag atomically. `publish`
 uploads the locally built archive and checksums to the GitHub release. The
-release build remaps local compiler paths and checks the binary and packaged
-documents for local home paths before packaging.
+release build remaps local compiler paths, signs the binary with Hardened
+Runtime, and checks the binary and packaged documents for local home paths.
 No database migration or background deployment runs during release.
 
 See BUSINESS.md for product boundaries and TASK.md for the accepted, separate

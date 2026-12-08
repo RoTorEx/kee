@@ -1,19 +1,26 @@
 # Credential sessions and request history
 
-## Session prototype
+## Install a protected session
 
 Kee owns the session. A service uses the same local acquisition protocol
 regardless of which agent or other caller requested its operation. The service
 can return the operation's result to that caller.
 
-The session serves one profile from `session-profiles.json` in a protected
-policy directory. The default is `/Library/Application Support/Kee`. This
-directory also provides `config.json` for the `tech` vault and `access.json`
-for its catalog. Use `--policy-dir PATH` for a different protected directory.
-A profile names a recipient, pins the CDHash of its native executable, and
-lists the exact aliases it can request from that catalog. Bind each session
-alias by entry UUID so the in-process reader can extract it. The profile name
-is the key in the `profiles` object.
+Use the signed `kee` from the Apple Silicon release archive or `make build`.
+In a trusted terminal, verify the signature of that build and of the native
+recipient. Read each `CDHash` with `/usr/bin/codesign --display --verbose=4 PATH`.
+The recipient needs Kee's CDHash in its own protected configuration.
+
+Prepare these three files in a private directory. Use absolute paths to the
+same `tech` database and an optional `key_file` in `config.json`.
+
+- `config.json` selects the vault, for example
+  `{"scopes":{"tech":{"database":"/path/to/dev.kdbx"}}}`.
+- `access.json` binds each session alias by `entry_uuid` and names its field or
+  attachment. An existing `tech` catalog can serve as the starting point.
+  [Catalog example](../examples/access.json)
+- `session-profiles.json` pins the recipient's CDHash and the exact group it
+  may request. The key in `profiles` is the name used on the command line.
 
 ```json
 {
@@ -27,12 +34,46 @@ is the key in the `profiles` object.
 }
 ```
 
-Start `kee session report-service` using the executable from the protected
-installation in a trusted local terminal. Kee checks the executable, the
-three policy files, and their path components for root ownership, safe modes,
-and writable ACL grants. The active console user runs the broker. Kee prints
-the session ID and a temporary socket path. The recipient checks the broker's
-pinned CDHash and requests the profile's aliases in their configured order.
+From the directory with the reviewed `kee` binary and policy files, an
+administrator can install them for the current desktop user. The read-only
+ACL lets that user read the policy files while keeping their metadata private
+from other non-admin accounts.
+
+```sh
+/usr/bin/codesign --verify --strict ./kee
+kee_system='/Library/Application Support/Kee'
+kee_operator=$(/usr/bin/id -un)
+sudo /usr/bin/install -d -o root -g wheel -m 0755 "$kee_system/bin"
+sudo /usr/bin/install -o root -g wheel -m 0755 ./kee "$kee_system/bin/kee"
+for file in config.json access.json session-profiles.json; do
+  sudo /usr/bin/install -o root -g wheel -m 0600 "./$file" "$kee_system/$file" || break
+  sudo /bin/chmod +a "user:$kee_operator allow read,readattr,readsecurity" "$kee_system/$file" || break
+done
+```
+
+Install the recipient using its own setup instructions. Both executables,
+the policy files, and all their path components require root ownership, safe
+modes, and ACLs that grant no writes. Compare the installed executable's
+CDHash with the reviewed build before the first unlock. Stop the session and
+update the peer's pin when either executable changes. The ordinary `kee update`
+manages the user installation. Use the administrator installation steps for
+the protected binary and policy.
+
+## Use the session
+
+Run the protected executable as the active desktop user in a trusted local
+terminal. Kee 0.3.0 sessions use macOS 12 or later.
+
+```sh
+"/Library/Application Support/Kee/bin/kee" mappings \
+  --policy-dir '/Library/Application Support/Kee' --filter report-service
+"/Library/Application Support/Kee/bin/kee" session report-service
+```
+
+Use `--policy-dir PATH` on `session` to select another protected directory.
+Use `--ttl-seconds` to set a shorter approval window. Kee prints the session
+ID and a temporary socket path. Give the socket path to the configured
+recipient so it can request the profile's aliases in their configured order.
 The first request returns `pending`. Repeated requests create audit entries
 and show as one pending requester per reported session label.
 
@@ -60,8 +101,8 @@ The unlock closes the database after extracting the selected values. The
 session stores them in a fixed-size, memory-locked buffer and clears it on
 expiry or lock. The reader and recipient also handle temporary plaintext in
 their own memory. Core dumps are disabled for the broker and synthetic
-consumer. Verify protection of the complete unlock and consumer path before
-using this prototype with real credentials.
+consumer. Verify the complete unlock and consumer path with a test vault
+before approving any real credential group.
 
 ## Session lifetime
 

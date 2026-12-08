@@ -20,6 +20,11 @@ BUILD = Path(os.environ.get("CARGO_TARGET_DIR", Path.home() / "construction_side
 DIST = Path.home() / "construction_side/kee/dist" / VERSION
 REPO = re.search(r'^repository = "https://github\.com/([^"]+)"', MANIFEST, re.M).group(1)
 LOCAL_HOME_PATH = re.compile(rb"/(?:Users|home)/[^/\s\x00]+/")
+PACKAGE_DOCS = (
+    "README.md", "LICENSE", "CHANGELOG.md", "BUSINESS.md", "examples/access.json",
+    "business/read.md", "business/session.md", "business/workflows.md",
+    "docs/research/credential-sessions.md",
+)
 
 
 def run(*args, capture=False, env=None):
@@ -49,7 +54,24 @@ def build():
     remap = [f"--remap-path-prefix={path}={logical}" for path, logical in mappings]
     env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(([flags] if flags else []) + remap)
     run("cargo", "build", "--release", "--locked", env=env)
-    check_local_paths(BUILD / "release/kee")
+    binary = BUILD / "release/kee"
+    if platform.system() == "Darwin":
+        run("/usr/bin/codesign", "--force", "--sign", "-", "--options", "runtime",
+            "--identifier", "kee", str(binary))
+    check_local_paths(binary)
+
+
+def verify_binary(binary):
+    if platform.system() == "Darwin":
+        run("/usr/bin/codesign", "--verify", "--strict", str(binary))
+        signature = subprocess.run(
+            ["/usr/bin/codesign", "--display", "--verbose=4", str(binary)],
+            check=True, text=True, capture_output=True,
+        ).stderr
+        if not re.search(r"^CodeDirectory .* flags=0x[0-9a-f]+\([^)\n]*\bruntime\b", signature, re.M):
+            raise ValueError("Kee release requires macOS Hardened Runtime")
+    if run(str(binary), "--version", capture=True).strip() != "kee " + VERSION:
+        raise ValueError("Build version mismatch")
 
 
 def check_local_paths(path):
@@ -70,8 +92,7 @@ def install(directory=None, update_path=True):
     root = state_dir(directory)
     target = root / "bin"
     binary = BUILD / "release/kee"
-    if run(str(binary), "--version", capture=True).strip() != "kee " + VERSION:
-        raise ValueError("Build version mismatch")
+    verify_binary(binary)
     link = Path.home() / ".local/bin/kee"
     if update_path and (link.exists() or link.is_symlink()):
         if not link.is_symlink() or link.resolve() != (target / "kee").resolve():
@@ -112,24 +133,22 @@ def install(directory=None, update_path=True):
 
 def package():
     if platform.system() != "Darwin" or platform.machine() != "arm64":
-        raise ValueError("The 0.1 release supports Apple Silicon macOS")
+        raise ValueError("Kee releases support Apple Silicon macOS")
     binary = BUILD / "release/kee"
     check_local_paths(binary)
-    if run(str(binary), "--version", capture=True).strip() != "kee " + VERSION:
-        raise ValueError("Build version mismatch")
-    documents = [ROOT / name for name in ("README.md", "LICENSE", "CHANGELOG.md")]
-    for path in documents:
-        check_local_paths(path)
+    verify_binary(binary)
+    for name in PACKAGE_DOCS:
+        check_local_paths(ROOT / name)
     DIST.mkdir(parents=True, exist_ok=True)
     archive = DIST / ("kee_" + VERSION + "_aarch64-apple-darwin.tar.gz")
     with tarfile.open(archive, "w:gz") as tar:
         tar.add(binary, arcname="kee", filter=clear_archive_owner)
-        for path in documents:
-            tar.add(path, arcname=path.name, filter=clear_archive_owner)
+        for name in PACKAGE_DOCS:
+            tar.add(ROOT / name, arcname=name, filter=clear_archive_owner)
     sums = DIST / "SHA256SUMS"
     sums.write_text(hashlib.sha256(archive.read_bytes()).hexdigest() + "  " + archive.name + "\n")
     with tarfile.open(archive) as tar:
-        if set(tar.getnames()) != {"kee", "README.md", "LICENSE", "CHANGELOG.md"}:
+        if tar.getnames() != ["kee", *PACKAGE_DOCS]:
             raise ValueError("Unexpected package contents")
     print(str(archive))
     return archive, sums

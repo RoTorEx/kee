@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-09
+
+
 - Add the interactive 4-tab operator Control Center TUI (`kee` in a TTY or
   `kee ui`) with live pending requests and lease controls, policy explorer,
   manual metadata-only vault browsing and UUID matching wizard, and filtered

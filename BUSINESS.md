@@ -55,14 +55,21 @@ save and checks the installed database version under the catalog lock. See the
 
 ## Code map
 
-`src/main.rs` owns command dispatch. `draft.rs` owns the capture UI and
-`ui.rs` shares terminal interaction and layout. `input.rs` owns attachment paths and source
+`src/main.rs` owns command dispatch and launches the Control Center TUI when
+invoked interactively without a subcommand. `draft.rs` owns the capture UI,
+`ui.rs` shares terminal interaction and layout, and `tui.rs` owns the 4-tab
+operator Control Center (`kee ui`). `input.rs` owns attachment paths and source
 identity; `vault.rs` owns merge, preservation, backup, commit and Trash;
-`config.rs` owns the Kee home and its database and release settings; `read.rs` owns the separate dev
-catalog, selected-value delivery and native Terminal unlock IPC. `business/read.md`
-defines read authentication and its security boundary. `session.rs` owns the
-foreground macOS session prototype, `mappings.rs` and `audit.rs` own local
-mapping and history. See [credential sessions](business/session.md). `update.rs` and `tools/`
+`config.rs` owns the Kee home and its database and release settings; `read.rs`
+owns the separate dev catalog, selected-value delivery, metadata-only vault
+inspection, and native Terminal unlock IPC. `business/read.md` defines read
+authentication, VPS transfer v2, and their security boundaries. `session.rs`
+owns the single-profile macOS session prototype; `broker.rs` owns the unified
+multi-profile local broker, `kee run`, and `kee admin`; `http_proxy.rs` owns the
+credential-injecting HTTPS capability proxy (`business/http.md`); `transfer.rs`
+owns encrypted systemd VPS delivery, rotation, and drift checks; `mappings.rs`
+and `audit.rs` own local mapping and signal-safe history. See
+[credential sessions and broker](business/session.md). `update.rs` and `tools/`
 own delivery.
 
 The Kee home owns local settings, access catalogs, encrypted backups and the

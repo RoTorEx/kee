@@ -5,17 +5,28 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs, io, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    path::{Path, PathBuf},
+};
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Profile {
-    pub cdhash: String,
+pub struct Profile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cdhash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub aliases: Vec<String>,
 }
 
 impl Profile {
-    pub(crate) fn selection(&self, catalog: &Catalog) -> Result<Selection> {
+    pub fn selection(&self, catalog: &Catalog) -> Result<Selection> {
         let selection = self
             .aliases
             .iter()
@@ -30,16 +41,75 @@ impl Profile {
         validate_selection(&selection, false)?;
         Ok(selection)
     }
+
+    /// Selection validator for multi-channel `kee run` profiles, which may combine
+    /// up to 8 env aliases with one or more attachment aliases delivered over FDs.
+    pub fn run_selection(&self, catalog: &Catalog) -> Result<Selection> {
+        ensure!(
+            !self.aliases.is_empty() && self.aliases.len() <= 12,
+            "Select one to twelve aliases for a service profile"
+        );
+        let mut seen = std::collections::BTreeSet::new();
+        let mut envs = std::collections::BTreeSet::new();
+        let mut selection = Vec::with_capacity(self.aliases.len());
+        for alias in &self.aliases {
+            ensure!(seen.insert(alias), "Profile alias appears more than once");
+            let binding = catalog
+                .secrets
+                .get(alias)
+                .with_context(|| format!("Unknown profile alias {alias}"))?;
+            if let Some(env) = &binding.env {
+                ensure!(
+                    envs.insert(env),
+                    "Profile aliases must use distinct environment variables"
+                );
+            }
+            selection.push((alias.clone(), binding.clone()));
+        }
+        Ok(selection)
+    }
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Profiles {
     version: u32,
     profiles: BTreeMap<String, Profile>,
 }
 
-pub(crate) fn profiles_from(dir: &Path) -> Result<BTreeMap<String, Profile>> {
+fn validate_profile(name: &str, profile: &Profile) -> Result<()> {
+    ensure!(valid_label(name), "Invalid session profile name");
+    ensure!(
+        profile.cdhash.is_some()
+            || (profile.binary_path.is_some() && profile.binary_sha256.is_some()),
+        "Profile {name} must pin a cdhash or binary_path + binary_sha256"
+    );
+    if let Some(cdhash) = &profile.cdhash {
+        ensure!(
+            cdhash.len() == 40 && cdhash.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "Session profile CDHash must contain 40 hexadecimal digits"
+        );
+    }
+    if let Some(sha) = &profile.binary_sha256 {
+        ensure!(
+            sha.len() == 64 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "Session profile binary_sha256 must contain 64 hexadecimal digits"
+        );
+    }
+    if let Some(path) = &profile.binary_path {
+        ensure!(
+            path.is_absolute(),
+            "Session profile binary_path must be absolute"
+        );
+    }
+    ensure!(
+        !profile.aliases.is_empty(),
+        "Profile {name} must list at least one alias"
+    );
+    Ok(())
+}
+
+pub fn profiles_from(dir: &Path) -> Result<BTreeMap<String, Profile>> {
     let path = dir.join("session-profiles.json");
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
@@ -50,14 +120,26 @@ pub(crate) fn profiles_from(dir: &Path) -> Result<BTreeMap<String, Profile>> {
         serde_json::from_slice(&bytes).context("Invalid Kee session profiles")?;
     ensure!(document.version == 1, "Unsupported session profile version");
     for (name, profile) in &document.profiles {
-        ensure!(valid_label(name), "Invalid session profile name");
-        ensure!(
-            profile.cdhash.len() == 40
-                && profile.cdhash.bytes().all(|byte| byte.is_ascii_hexdigit()),
-            "Session profile CDHash must contain 40 hexadecimal digits"
-        );
+        validate_profile(name, profile)?;
     }
     Ok(document.profiles)
+}
+
+pub fn save_profile(dir: &Path, name: &str, profile: Profile) -> Result<PathBuf> {
+    validate_profile(name, &profile)?;
+    config::private_dir(dir)?;
+    let path = dir.join("session-profiles.json");
+    let mut profiles = profiles_from(dir)?;
+    profiles.insert(name.to_owned(), profile);
+    let document = Profiles {
+        version: 1,
+        profiles,
+    };
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer_pretty(&mut tmp, &document)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(&path)?;
+    Ok(path)
 }
 
 #[derive(Serialize)]
@@ -103,7 +185,7 @@ pub fn print(
     };
     let mut recipients = BTreeMap::<_, Vec<_>>::new();
     for (name, profile) in &profiles {
-        profile.selection(&catalog)?;
+        profile.run_selection(&catalog)?;
         for alias in &profile.aliases {
             recipients
                 .entry(alias.as_str())

@@ -1,10 +1,14 @@
 use anyhow::{Result, ensure};
-use std::{ffi::c_void, ptr::NonNull, time::Duration};
+use std::{
+    ffi::{CString, c_char, c_void},
+    ptr::NonNull,
+    time::Duration,
+};
 
 const MAX_SAMPLE_AGE: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
-pub(super) struct Gate {
+pub(crate) struct Gate {
     sample: Option<(u64, bool)>,
     observed_at: Duration,
     generation: u64,
@@ -30,9 +34,20 @@ unsafe extern "C" {
     fn kee_desktop_start() -> *mut c_void;
     fn kee_desktop_sample(handle: *mut c_void, generation: *mut u64) -> i32;
     fn kee_desktop_stop(handle: *mut c_void);
+    fn kee_touch_id_available() -> i32;
+    fn kee_touch_id_authenticate(reason: *const c_char) -> i32;
 }
 
-pub(super) struct Desktop(NonNull<c_void>);
+pub fn touch_id_available() -> bool {
+    unsafe { kee_touch_id_available() == 1 }
+}
+
+pub fn touch_id_authenticate(reason: &str) -> Result<bool> {
+    let text = CString::new(reason)?;
+    Ok(unsafe { kee_touch_id_authenticate(text.as_ptr()) == 1 })
+}
+
+pub(crate) struct Desktop(NonNull<c_void>);
 
 impl Desktop {
     pub fn start() -> Result<Self> {

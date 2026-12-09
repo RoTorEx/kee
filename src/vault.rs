@@ -67,20 +67,38 @@ pub struct Saved {
     pub(crate) installed_digest: sha2::digest::Output<Sha256>,
 }
 
-pub fn gui_running() -> Result<bool> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuiStatus {
+    Running,
+    Closed,
+    Unknown,
+}
+
+pub fn gui_status() -> GuiStatus {
     for name in ["KeePassXC", "KeePassium", "KeePassium Pro"] {
-        let status = Command::new("/usr/bin/pgrep")
+        let Ok(status) = Command::new("/usr/bin/pgrep")
             .args(["-x", name])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status()?;
+            .status()
+        else {
+            return GuiStatus::Unknown;
+        };
         match status.code() {
-            Some(0) => return Ok(true),
+            Some(0) => return GuiStatus::Running,
             Some(1) => (),
-            _ => bail!("Cannot check whether KeePass is open"),
+            _ => return GuiStatus::Unknown,
         }
     }
-    Ok(false)
+    GuiStatus::Closed
+}
+
+pub fn gui_running() -> Result<bool> {
+    match gui_status() {
+        GuiStatus::Running => Ok(true),
+        GuiStatus::Closed => Ok(false),
+        GuiStatus::Unknown => bail!("Cannot check whether KeePass is open"),
+    }
 }
 
 pub(crate) fn native(

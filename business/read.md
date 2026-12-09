@@ -42,15 +42,24 @@ selection map, not a per-entry access-control policy.
 ```sh
 kee transfer --scope tech --source iragnes-release-digest --target alex@vps.example \
   --credential github-token --file iragnes-github-token.cred
+kee transfer --scope tech --source iragnes-release-digest --target alex@vps.example \
+  --credential github-token --rotate --reload-unit iragnes.service
+kee transfer --scope tech --target-group prod-vps --verify
+kee transfer --docker-template prod-vps
 ```
 
-The source is a single alias in the selected scope catalog. Kee writes the
-selected value directly to SSH stdin. The server needs a pinned SSH host key,
-noninteractive sudo and systemd-creds. It encrypts and verifies the credential
-before installing it under `/etc/credstore.encrypted`. The filename defaults to
-the credential ID plus `.cred`. An existing destination is never overwritten.
-Switching a service to the credential and rotating an existing file are
-separate operations. Add `--terminal` when the caller has no controlling TTY.
+Single-credential mode takes `--source`, `--target`, and `--credential`; batch
+mode uses declarative groups in `vps-targets.json` via `--target-group` (list
+with `--list-targets [--json]`). Kee writes selected values directly to SSH
+stdin on hosts whose SSH host keys are already pinned, encrypts and verifies
+them with `systemd-creds`, and installs them under `/etc/credstore.encrypted`.
+By default an existing destination is never overwritten; `--rotate` atomically
+replaces it while preserving a `0600` `.cred.prev` rollback copy, and
+`--reload-unit` reloads or restarts a validated systemd unit afterward.
+`--verify` runs a zero-exposure salted SHA-256 comparison (`MATCH`, `DRIFT`, or
+`MISSING`) without returning plaintext over SSH. `--docker-template` emits a
+`systemd` `LoadCredentialEncrypted=` plus Docker Compose `tmpfs` `/run/secrets`
+snippet. Add `--terminal` when the caller has no controlling TTY.
 
 ## Authentication and consumer behavior
 
@@ -58,10 +67,16 @@ separate operations. Add `--terminal` when the caller has no controlling TTY.
   fail and suggest `--terminal`. There is no echoing fallback.
 - `--terminal` opens the same installed kee as a helper in native Terminal. It
   displays the database, aliases, locators, delivery channel and consumer
-  executable name before the hidden password prompt.
+  command (executable, script/arguments, and full path) before the hidden
+  password prompt. Both `read --terminal` and `match --terminal` return
+  structured error codes (`timeout`, `cancelled`, `wrong_password`, `aborted`,
+  `interrupted`, `lookup_failed`, `vault_busy`, `policy_denied`) on failure.
   The helper receives path-only metadata and returns only the selected values
   over a private Unix socket, never the master. Unique request identifiers let
   tests select the correct window without touching unrelated tabs.
+- `kee match` accepts `--replace` to update an existing alias and `--terminal`
+  when called without a TTY. `kee unbind ALIAS` removes a catalog entry without
+  touching the underlying KDBX vault.
 - Interactive credential reads retry an incorrect database password in the same
   terminal. A separate Terminal request shares its original wait budget across
   attempts. Lookup failures after a valid unlock stop delivery with the cause.

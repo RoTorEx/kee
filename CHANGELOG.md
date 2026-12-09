@@ -2,6 +2,30 @@
 
 ## [Unreleased]
 
+- Add the interactive 4-tab operator Control Center TUI (`kee` in a TTY or
+  `kee ui`) with live pending requests and lease controls, policy explorer,
+  manual metadata-only vault browsing and UUID matching wizard, and filtered
+  live audit activity.
+- Add a unified multi-profile local broker (`kee broker`, `kee broker status`,
+  `kee broker lock`) with independent `mlock`-backed per-profile leases, macOS
+  Lock Screen revocation (`com.apple.screenIsLocked` and
+  `CGSessionCopyCurrentDictionary`), and `LocalAuthentication` Touch ID checks.
+- Add `kee run --profile` for verified local services (binary SHA-256 checks
+  plus mixed env and `/dev/fd/<N>` attachment delivery) and `kee admin`
+  (`status`, `approve`, `install`, `launchd`).
+- Add `kee http` (`list`, `init-template`, `call`) credential-injecting HTTPS
+  capability proxy with strict host/method/path allowlists, 4 injection modes
+  (`header`, `json_body`, `basic_auth`, `query`), stdin-only `curl` config,
+  and response secret scrubbing (`[REDACTED_BY_KEE]`).
+- Upgrade `kee transfer` with declarative `vps-targets.json` groups
+  (`--target-group`, `--list-targets`), atomic `--rotate` with `0600`
+  `.cred.prev` rollback copies, optional `--reload-unit`, zero-exposure salted
+  SHA-256 `--verify` (`MATCH`/`DRIFT`/`MISSING`), and `--docker-template`.
+- Add structured `--terminal` error codes, `kee match --terminal` and
+  `--replace`, `kee unbind`, `kee audit --tail/--workflow/--outcome`,
+  `SIGTERM`-safe `interrupted` audit logging, sandbox-safe `kee doctor`, and
+  explicit consumer script/argument display in unlock prompts.
+
 ## [0.3.0] - 2026-12-08
 
 

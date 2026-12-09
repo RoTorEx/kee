@@ -213,6 +213,15 @@ impl Catalog {
     }
 
     pub fn check_alias(path: &Path, config: &Config, alias: &str) -> Result<()> {
+        Self::check_alias_opts(path, config, alias, false)
+    }
+
+    pub fn check_alias_opts(
+        path: &Path,
+        config: &Config,
+        alias: &str,
+        replace: bool,
+    ) -> Result<()> {
         ensure!(
             clean(alias) && !alias.starts_with('-'),
             "Alias must be nonempty, contain no control characters and start without a hyphen"
@@ -227,18 +236,21 @@ impl Catalog {
             "Access catalog lock path must be a regular file"
         );
         if path.try_exists()? {
-            Self::load_for_binding(path, config, alias)?;
+            Self::load_for_binding(path, config, alias, replace)?;
         }
         Ok(())
     }
 
-    fn load_for_binding(path: &Path, config: &Config, alias: &str) -> Result<Self> {
+    fn load_for_binding(path: &Path, config: &Config, alias: &str, replace: bool) -> Result<Self> {
         let catalog = Self::load(path)?;
         ensure!(
             catalog.database.canonicalize()? == config.database.canonicalize()?,
             "Access catalog belongs to a different database"
         );
-        ensure!(!catalog.secrets.contains_key(alias), "Alias already exists");
+        ensure!(
+            replace || !catalog.secrets.contains_key(alias),
+            "Alias already exists"
+        );
         Ok(catalog)
     }
 
@@ -249,6 +261,17 @@ impl Catalog {
         binding: Binding,
         database_digest: sha2::digest::Output<Sha256>,
     ) -> Result<()> {
+        Self::bind_verified_opts(path, config, alias, binding, database_digest, false)
+    }
+
+    pub fn bind_verified_opts(
+        path: &Path,
+        config: &Config,
+        alias: &str,
+        binding: Binding,
+        database_digest: sha2::digest::Output<Sha256>,
+        replace: bool,
+    ) -> Result<()> {
         let lock = fs::OpenOptions::new()
             .write(true)
             .create(true)
@@ -257,7 +280,7 @@ impl Catalog {
             .open(path.with_extension("json.lock"))?;
         FileExt::lock_exclusive(&lock)?;
         let mut catalog = if path.try_exists()? {
-            Self::load_for_binding(path, config, alias)?
+            Self::load_for_binding(path, config, alias, replace)?
         } else {
             Self {
                 version: 1,
@@ -278,6 +301,36 @@ impl Catalog {
         );
         file.persist(path)?;
         Ok(())
+    }
+
+    pub fn unbind(path: &Path, config: &Config, alias: &str) -> Result<Binding> {
+        ensure!(
+            clean(alias) && !alias.starts_with('-'),
+            "Alias must be nonempty, contain no control characters and start without a hyphen"
+        );
+        ensure!(path.try_exists()?, "Access catalog does not exist");
+        let lock = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(path.with_extension("json.lock"))?;
+        FileExt::lock_exclusive(&lock)?;
+        let mut catalog = Self::load(path)?;
+        ensure!(
+            catalog.database.canonicalize()? == config.database.canonicalize()?,
+            "Access catalog belongs to a different database"
+        );
+        let removed = catalog
+            .secrets
+            .remove(alias)
+            .context("Unknown alias in access catalog")?;
+        let mut file = tempfile::NamedTempFile::new_in(catalog_parent(path))?;
+        serde_json::to_writer_pretty(&mut file, &catalog)?;
+        Self::load(file.path())?;
+        file.as_file().sync_all()?;
+        file.persist(path)?;
+        Ok(removed)
     }
 
     pub fn config(&self) -> Config {
@@ -313,7 +366,7 @@ fn catalog_parent(path: &Path) -> &Path {
 }
 
 impl Binding {
-    pub(crate) fn locator(&self) -> &str {
+    pub fn locator(&self) -> &str {
         self.entry_uuid.as_deref().unwrap_or(&self.entry)
     }
 
@@ -522,13 +575,143 @@ pub struct BindMatches {
 
 impl BindMatches {
     pub fn bind(&self, index: usize, path: &Path, config: &Config, alias: &str) -> Result<Uuid> {
+        self.bind_opts(index, path, config, alias, false)
+    }
+
+    pub fn bind_opts(
+        &self,
+        index: usize,
+        path: &Path,
+        config: &Config,
+        alias: &str,
+        replace: bool,
+    ) -> Result<Uuid> {
         let choice = self
             .choices
             .get(index)
             .context("Select a matching source")?;
-        Catalog::bind_verified(path, config, alias, choice.binding.clone(), self.before)?;
+        Catalog::bind_verified_opts(
+            path,
+            config,
+            alias,
+            choice.binding.clone(),
+            self.before,
+            replace,
+        )?;
         Ok(choice.id)
     }
+}
+
+/// Metadata-only view of one KDBX entry for interactive manual matching.
+/// Never stores or exposes secret field values or attachment bytes.
+#[derive(Clone, Debug)]
+pub struct VaultEntryMeta {
+    pub uuid: Uuid,
+    pub path: String,
+    pub title: String,
+    pub fields: Vec<String>,
+    pub attachments: Vec<String>,
+}
+
+/// Metadata-only snapshot of an unlocked KDBX vault.
+pub struct VaultOverview {
+    pub entries: Vec<VaultEntryMeta>,
+    pub digest: sha2::digest::Output<Sha256>,
+}
+
+pub fn vault_overview(config: &Config, password: &str) -> Result<VaultOverview> {
+    let (database, before) = open_database(config, password)?;
+    let mut entries = Vec::new();
+    for entry in database
+        .iter_all_entries()
+        .filter(|entry| !is_recycled(&database, entry))
+    {
+        let path = entry_path(&database, &entry)?;
+        let title = entry.get_title().unwrap_or("(untitled)").to_owned();
+        let mut fields = Vec::new();
+        for name in entry.fields.keys() {
+            if !clean(name) {
+                continue;
+            }
+            if let Some(value) = entry.get(name)
+                && !value.is_empty()
+                && value.len() <= MAX_VALUE
+                && !value.as_bytes().contains(&0)
+            {
+                fields.push(name.clone());
+            }
+        }
+        fields.sort();
+        let mut attachments = Vec::new();
+        for (name, file) in entry.attachments_named() {
+            if clean(name) && !file.data.is_empty() && file.data.len() <= MAX_VALUE {
+                attachments.push(name.to_owned());
+            }
+        }
+        attachments.sort();
+        entries.push(VaultEntryMeta {
+            uuid: entry.id().uuid(),
+            path,
+            title,
+            fields,
+            attachments,
+        });
+    }
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    ensure!(
+        before == Sha256::digest(fs::read(&config.database)?),
+        "Database changed during lookup; retry"
+    );
+    Ok(VaultOverview {
+        entries,
+        digest: before,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn bind_from_overview(
+    overview: &VaultOverview,
+    path: &Path,
+    config: &Config,
+    alias: &str,
+    entry_uuid: Uuid,
+    source: &BindSource,
+    description: Option<&str>,
+    replace: bool,
+) -> Result<Uuid> {
+    let entry = overview
+        .entries
+        .iter()
+        .find(|item| item.uuid == entry_uuid)
+        .context("Entry UUID is missing from vault snapshot")?;
+    let mut binding = match source {
+        BindSource::Field { field, .. } => {
+            ensure!(
+                entry.fields.iter().any(|item| item == field),
+                "Selected field is missing"
+            );
+            source.binding(alias, Some(entry_uuid), None)
+        }
+        BindSource::Attachment(Some(name)) => {
+            ensure!(
+                entry.attachments.iter().any(|item| item == name),
+                "Selected attachment is missing"
+            );
+            source.binding(alias, Some(entry_uuid), Some(name))
+        }
+        BindSource::Attachment(None) => {
+            ensure!(
+                entry.attachments.len() == 1,
+                "Choose an explicit attachment name"
+            );
+            source.binding(alias, Some(entry_uuid), Some(&entry.attachments[0]))
+        }
+    };
+    if let Some(desc) = description.filter(|desc| clean(desc)) {
+        binding.description = desc.to_owned();
+    }
+    Catalog::bind_verified_opts(path, config, alias, binding, overview.digest, replace)?;
+    Ok(entry_uuid)
 }
 
 fn entry_path(database: &Database, entry: &EntryRef<'_>) -> Result<String> {
@@ -701,6 +884,29 @@ pub fn selected_values(
     if !identify && selection.len() == 1 && selection[0].1.entry_uuid.is_none() {
         return Ok(vec![value(config, &selection[0].1, password)?]);
     }
+    extract_values_unchecked(config, selection, identify, password)
+}
+
+/// Extract mixed env and attachment values in a single KDBX unlock for
+/// multi-channel broker/run profiles.
+pub fn selected_values_mixed(
+    config: &Config,
+    selection: &Selection,
+    password: &str,
+) -> Result<Values> {
+    ensure!(
+        !selection.is_empty() && selection.len() <= 12,
+        "Select one to twelve aliases"
+    );
+    extract_values_unchecked(config, selection, false, password)
+}
+
+fn extract_values_unchecked(
+    config: &Config,
+    selection: &Selection,
+    identify: bool,
+    password: &str,
+) -> Result<Values> {
     let (database, before) = open_database(config, password)?;
     let mut total = 0;
     let mut values = Vec::with_capacity(selection.len());
@@ -905,6 +1111,87 @@ pub fn value(config: &Config, binding: &Binding, password: &str) -> Result<Zeroi
     Ok(data)
 }
 
+/// Classify a read/match/unlock failure into a stable machine-readable code
+/// and a safe value-free detail message.
+pub fn classify_error(error: &anyhow::Error) -> (&'static str, String) {
+    let text = format!("{error:#}");
+    let lower = text.to_lowercase();
+    let code = if crate::audit::received_signal().is_some() || lower.contains("interrupted") {
+        "signal"
+    } else if lower.contains("timed out") {
+        "timeout"
+    } else if lower.contains("cancelled") || lower.contains("empty or unsupported password") {
+        "cancelled"
+    } else if incorrect_unlock_factors(error)
+        || lower.contains("did not unlock")
+        || lower.contains("supplied unlock factors")
+    {
+        "wrong_password"
+    } else if lower.contains("entry uuid is missing")
+        || lower.contains("entry path is missing")
+        || lower.contains("entry path is ambiguous")
+        || lower.contains("recycle bin")
+        || lower.contains("cannot resolve alias")
+        || lower.contains("no deliverable sources matched")
+    {
+        "entry_not_found"
+    } else if lower.contains("selected field is missing")
+        || lower.contains("selected attachment is missing")
+    {
+        "field_missing"
+    } else if lower.contains("empty or too large")
+        || lower.contains("nul bytes")
+        || lower.contains("not utf-8")
+        || lower.contains("combined size limit")
+    {
+        "value_invalid"
+    } else if lower.contains("database changed") {
+        "database_changed"
+    } else if lower.contains("alias already exists") {
+        "alias_exists"
+    } else {
+        "unlock_failed"
+    };
+    let safe_detail = crate::ui::one_line(&text);
+    (code, truncate_utf8(&safe_detail, 240))
+}
+
+fn truncate_utf8(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let mut end = max_bytes.saturating_sub(3);
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &text[..end])
+}
+
+/// Format the consumer command safely for human review in unlock prompts,
+/// showing the executable name and key arguments instead of only `python3`.
+pub fn format_consumer_command(command: &[OsString]) -> String {
+    let Some(program) = command.first() else {
+        return "(unavailable)".to_owned();
+    };
+    let basename = Path::new(program)
+        .file_name()
+        .unwrap_or(program)
+        .to_string_lossy();
+    let mut parts = vec![crate::ui::one_line(&basename)];
+    for arg in command.iter().skip(1).take(3) {
+        let rendered = crate::ui::one_line(&arg.to_string_lossy());
+        parts.push(truncate_utf8(&rendered, 48));
+    }
+    if command.len() > 4 {
+        parts.push(format!("(+{} args)", command.len() - 4));
+    }
+    let full = crate::ui::one_line(&program.to_string_lossy());
+    if command.len() > 1 && full != basename {
+        parts.push(format!("[{full}]"));
+    }
+    truncate_utf8(&parts.join(" "), 160)
+}
+
 #[derive(Serialize, Deserialize)]
 struct Request {
     config: Config,
@@ -920,12 +1207,41 @@ struct Request {
 struct Reply {
     ok: bool,
     values: Vec<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error_detail: Option<String>,
 }
 
 impl Drop for Reply {
     fn drop(&mut self) {
         self.values.zeroize();
     }
+}
+
+#[derive(Serialize, Deserialize)]
+struct MatchRequest {
+    config: Config,
+    catalog_path: PathBuf,
+    alias: String,
+    field: Option<String>,
+    env: Option<String>,
+    attachment_name: Option<String>,
+    entry_uuid: Option<String>,
+    query: Option<String>,
+    replace: bool,
+    remaining: Option<Duration>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct MatchReply {
+    ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    entry_uuid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error_detail: Option<String>,
 }
 
 fn send<T: Serialize>(stream: &mut UnixStream, message: &T) -> Result<()> {
@@ -954,6 +1270,86 @@ fn quote(path: &Path) -> Result<String> {
         .to_str()
         .context("Terminal launcher requires a UTF-8 path")?;
     Ok(format!("'{}'", text.replace('\'', "'\\''")))
+}
+
+fn wait_for_helper_stream(listener: &UnixListener, deadline: Instant) -> Result<UnixStream> {
+    loop {
+        if crate::audit::received_signal().is_some() {
+            bail!("Interrupted while waiting for local Terminal unlock");
+        }
+        match listener.accept() {
+            Ok((stream, _)) => return Ok(stream),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                ensure!(
+                    Instant::now() < deadline,
+                    "Local unlock timed out; no command started"
+                );
+                thread::sleep(Duration::from_millis(80));
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                if crate::audit::received_signal().is_some() {
+                    bail!("Interrupted while waiting for local Terminal unlock");
+                }
+            }
+            Err(_) => bail!("Cannot establish private unlock channel"),
+        }
+    }
+}
+
+fn receive_interruptible<T: for<'a> Deserialize<'a>>(
+    stream: &mut UnixStream,
+    deadline: Instant,
+) -> Result<T> {
+    stream.set_read_timeout(Some(Duration::from_millis(250)))?;
+    let mut header = [0u8; 4];
+    let mut read_header = 0;
+    while read_header < 4 {
+        if crate::audit::received_signal().is_some() {
+            bail!("Interrupted while waiting for local Terminal unlock");
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "Local unlock timed out; no command started"
+        );
+        match stream.read(&mut header[read_header..]) {
+            Ok(0) => bail!("Private unlock channel closed"),
+            Ok(n) => read_header += n,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
+                ) => {}
+            Err(_) => bail!("Private unlock channel closed"),
+        }
+    }
+    let length = u32::from_be_bytes(header) as usize;
+    ensure!(length <= MAX_FRAME, "Private message is too large");
+    let mut bytes = Zeroizing::new(vec![0; length]);
+    let mut read_body = 0;
+    while read_body < length {
+        if crate::audit::received_signal().is_some() {
+            bail!("Interrupted while waiting for local Terminal unlock");
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "Local unlock timed out; no command started"
+        );
+        match stream.read(&mut bytes[read_body..]) {
+            Ok(0) => bail!("Private unlock channel closed"),
+            Ok(n) => read_body += n,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
+                ) => {}
+            Err(_) => bail!("Private unlock channel closed"),
+        }
+    }
+    serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!("Invalid private unlock response"))
 }
 
 pub fn terminal_values(
@@ -998,19 +1394,7 @@ pub fn terminal_values(
         dir.path().file_name().unwrap_or_default().to_string_lossy()
     );
     let deadline = Instant::now() + timeout;
-    let mut stream = loop {
-        match listener.accept() {
-            Ok((stream, _)) => break stream,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                ensure!(
-                    Instant::now() < deadline,
-                    "Local unlock timed out; no command started"
-                );
-                thread::sleep(Duration::from_millis(100));
-            }
-            Err(_) => bail!("Cannot establish private unlock channel"),
-        }
-    };
+    let mut stream = wait_for_helper_stream(&listener, deadline)?;
     // On macOS an accepted socket inherits the listener's nonblocking flag.
     // The password reply must wait for the user, not fail immediately with EAGAIN.
     stream.set_nonblocking(false)?;
@@ -1019,7 +1403,6 @@ pub fn terminal_values(
         !remaining.is_zero(),
         "Local unlock timed out; no command started"
     );
-    stream.set_read_timeout(Some(remaining))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
     send(
         &mut stream,
@@ -1031,11 +1414,15 @@ pub fn terminal_values(
             remaining: Some(remaining),
         },
     )?;
-    let mut reply: Reply = receive(&mut stream)?;
-    ensure!(
-        reply.ok,
-        "Unlock failed or was cancelled; no command started"
-    );
+    let mut reply: Reply = receive_interruptible(&mut stream, deadline)?;
+    if !reply.ok {
+        let code = reply.error_code.as_deref().unwrap_or("unlock_failed");
+        let detail = reply
+            .error_detail
+            .as_deref()
+            .unwrap_or("Unlock failed or was cancelled; no command started");
+        bail!("[{code}] {detail}");
+    }
     ensure!(
         reply.values.len() == count
             && reply
@@ -1049,6 +1436,225 @@ pub fn terminal_values(
         .into_iter()
         .map(Zeroizing::new)
         .collect())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn terminal_match(
+    config: Config,
+    catalog_path: PathBuf,
+    alias: String,
+    field: Option<String>,
+    env: Option<String>,
+    attachment_name: Option<String>,
+    entry_uuid: Option<Uuid>,
+    query: Option<String>,
+    replace: bool,
+    timeout: Duration,
+) -> Result<Uuid> {
+    let dir = tempfile::Builder::new()
+        .prefix("kee-match-")
+        .tempdir_in("/private/tmp")?;
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
+    let socket = dir.path().join("match.sock");
+    let listener = UnixListener::bind(&socket)?;
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
+    listener.set_nonblocking(true)?;
+    let launcher = dir.path().join("Match Kee credential.command");
+    fs::write(
+        &launcher,
+        format!(
+            "#!/bin/sh\nexec {} __match-unlock --socket {}\n",
+            quote(&std::env::current_exe()?)?,
+            quote(&socket)?
+        ),
+    )?;
+    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700))?;
+    ensure!(
+        Command::new("/usr/bin/open")
+            .args(["-a", "/System/Applications/Utilities/Terminal.app"])
+            .arg(&launcher)
+            .status()?
+            .success(),
+        "Cannot open local Terminal"
+    );
+    eprintln!("Match in the separate Terminal window. No password is accepted in this output.");
+    eprintln!(
+        "Request: {}",
+        dir.path().file_name().unwrap_or_default().to_string_lossy()
+    );
+    let deadline = Instant::now() + timeout;
+    let mut stream = wait_for_helper_stream(&listener, deadline)?;
+    stream.set_nonblocking(false)?;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    ensure!(
+        !remaining.is_zero(),
+        "Local match timed out; no binding saved"
+    );
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    send(
+        &mut stream,
+        &MatchRequest {
+            config,
+            catalog_path,
+            alias,
+            field,
+            env,
+            attachment_name,
+            entry_uuid: entry_uuid.map(|id| id.to_string()),
+            query,
+            replace,
+            remaining: Some(remaining),
+        },
+    )?;
+    let reply: MatchReply = receive_interruptible(&mut stream, deadline)?;
+    if !reply.ok {
+        let code = reply.error_code.as_deref().unwrap_or("unlock_failed");
+        let detail = reply
+            .error_detail
+            .as_deref()
+            .unwrap_or("Match failed or was cancelled; no binding saved");
+        bail!("[{code}] {detail}");
+    }
+    let id = reply
+        .entry_uuid
+        .as_deref()
+        .context("Missing matched entry UUID")?;
+    Uuid::parse_str(id).context("Invalid matched entry UUID")
+}
+
+pub fn match_unlock_helper(socket: &Path) -> Result<()> {
+    disable_core_dumps()?;
+    let mut stream =
+        UnixStream::connect(socket).context("Match request expired or is unavailable")?;
+    stream.set_read_timeout(Some(Duration::from_secs(300)))?;
+    let request: MatchRequest = receive(&mut stream)?;
+    let deadline = request
+        .remaining
+        .map(|remaining| {
+            Instant::now()
+                .checked_add(remaining)
+                .context("Invalid match timeout")
+        })
+        .transpose()?;
+    let outcome = (|| -> Result<Uuid> {
+        let source = BindSource::new(request.field, request.env, request.attachment_name)?;
+        let entry_uuid = request
+            .entry_uuid
+            .as_deref()
+            .map(Uuid::parse_str)
+            .transpose()
+            .context("Invalid entry UUID")?;
+        Catalog::check_alias_opts(
+            &request.catalog_path,
+            &request.config,
+            &request.alias,
+            request.replace,
+        )?;
+        let header = [
+            "  Kee · Bind credential".to_owned(),
+            format!(
+                "  Database · {}",
+                crate::ui::one_line(&request.config.database.to_string_lossy())
+            ),
+            format!("  Alias · {} · {}", request.alias, source.description()),
+        ];
+        crate::ui::screen("Bind credential", &request.config.database);
+        crate::ui::line(&format!(
+            "Alias · {} · {}",
+            request.alias,
+            source.description()
+        ));
+        if let Some(id) = entry_uuid {
+            crate::ui::line(&format!("Entry UUID · {id}"));
+        }
+        eprintln!();
+        let matches = loop {
+            ensure!(
+                deadline.is_none_or(|d| Instant::now() < d),
+                "Local unlock timed out; no binding saved"
+            );
+            let password = prompt(false)?;
+            ensure!(
+                deadline.is_none_or(|d| Instant::now() < d),
+                "Local unlock timed out; no binding saved"
+            );
+            match match_bindings(
+                &request.config,
+                &password,
+                &request.alias,
+                entry_uuid,
+                &source,
+            ) {
+                Err(error) if incorrect_unlock_factors(&error) => {
+                    crate::ui::line(
+                        "The password or key file did not unlock the database. Try again.",
+                    );
+                }
+                result => break result?,
+            }
+        };
+        ensure!(
+            !matches.choices.is_empty(),
+            "No deliverable sources matched"
+        );
+        let choice = if matches.automatic {
+            0
+        } else {
+            let labels: Vec<_> = matches
+                .choices
+                .iter()
+                .map(|choice| choice.label.as_str())
+                .collect();
+            crate::ui::pick(
+                &header,
+                &labels,
+                request.query.as_deref().unwrap_or(""),
+                "Bind",
+                "Cancel",
+            )?
+            .context("Cancelled; no binding saved")?
+        };
+        matches.bind_opts(
+            choice,
+            &request.catalog_path,
+            &request.config,
+            &request.alias,
+            request.replace,
+        )
+    })();
+    match outcome {
+        Ok(id) => {
+            send(
+                &mut stream,
+                &MatchReply {
+                    ok: true,
+                    entry_uuid: Some(id.to_string()),
+                    error_code: None,
+                    error_detail: None,
+                },
+            )?;
+            eprintln!();
+            crate::ui::line(&format!(
+                "Bound {} → {id}. You can close this window.",
+                request.alias
+            ));
+            Ok(())
+        }
+        Err(error) => {
+            let (code, detail) = classify_error(&error);
+            eprintln!("Match failed [{code}]: {detail}");
+            let _ = send(
+                &mut stream,
+                &MatchReply {
+                    ok: false,
+                    entry_uuid: None,
+                    error_code: Some(code.to_owned()),
+                    error_detail: Some(detail),
+                },
+            );
+            bail!("Match failed or cancelled; no binding saved");
+        }
+    }
 }
 
 pub fn show_unlock(config: &Config, selection: &Selection, identify: bool, consumer: Option<&str>) {
@@ -1115,6 +1721,8 @@ pub fn unlock_helper(socket: &Path) -> Result<()> {
                     .into_iter()
                     .map(|mut value| std::mem::take(&mut *value))
                     .collect(),
+                error_code: None,
+                error_detail: None,
             };
             send(&mut stream, &reply)?;
             eprintln!();
@@ -1123,14 +1731,17 @@ pub fn unlock_helper(socket: &Path) -> Result<()> {
         Err(error) => {
             // All reader errors above are value-free; native stdout/stderr is
             // never included. Keep the local cause visible for a failed unlock.
-            eprintln!("Unlock failed: {error}");
-            send(
+            let (code, detail) = classify_error(&error);
+            eprintln!("Unlock failed [{code}]: {detail}");
+            let _ = send(
                 &mut stream,
                 &Reply {
                     ok: false,
                     values: Vec::new(),
+                    error_code: Some(code.to_owned()),
+                    error_detail: Some(detail),
                 },
-            )?;
+            );
             bail!("Unlock failed or cancelled; no value delivered");
         }
     }
@@ -1191,6 +1802,8 @@ mod tests {
                 &Reply {
                     ok: true,
                     values: vec![vec![0, 10, 255]],
+                    error_code: None,
+                    error_detail: None,
                 },
             )
             .unwrap()
@@ -1204,5 +1817,36 @@ mod tests {
             .write_all(&((MAX_FRAME + 1) as u32).to_be_bytes())
             .unwrap();
         assert!(receive::<Reply>(&mut receiver).is_err());
+    }
+
+    #[test]
+    fn error_classification_maps_structured_codes() {
+        let (code, _) = classify_error(&anyhow::anyhow!("Local unlock timed out"));
+        assert_eq!(code, "timeout");
+        let (code, _) = classify_error(&anyhow::anyhow!("Cannot resolve alias demo"));
+        assert_eq!(code, "entry_not_found");
+        let (code, _) = classify_error(&anyhow::anyhow!("Selected field is missing"));
+        assert_eq!(code, "field_missing");
+        let (code, _) = classify_error(&anyhow::anyhow!("Cancelled; no binding saved"));
+        assert_eq!(code, "cancelled");
+    }
+
+    #[test]
+    fn consumer_command_format_reveals_script_and_extra_args() {
+        let args: Vec<OsString> = [
+            "/usr/bin/python3",
+            "-B",
+            "/tmp/preflight.py",
+            "--zone",
+            "42nd-floor.com",
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+        let rendered = format_consumer_command(&args);
+        assert!(rendered.starts_with("python3 "));
+        assert!(rendered.contains("/tmp/preflight.py"));
+        assert!(rendered.contains("(+1 args)"));
+        assert!(rendered.contains("[/usr/bin/python3]"));
     }
 }

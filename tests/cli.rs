@@ -480,4 +480,40 @@ fn script_binds_exactly_lists_metadata_and_delivers_whole_attachment() {
     assert_eq!(read.stdout, expected);
     assert!(read.stderr.is_empty());
     assert_eq!(fs::read(vault).unwrap(), initial);
+
+    // Phase 1: --replace updates an existing alias and unbind removes it cleanly.
+    let replaced = run(
+        &[
+            "match",
+            "client",
+            "--scope",
+            "tech",
+            "--entry-uuid",
+            &id,
+            "--attachment-name",
+            "client.bin",
+            "--replace",
+            "--password-stdin",
+        ],
+        password.as_bytes(),
+    );
+    assert!(replaced.status.success(), "{:?}", replaced);
+    let unbound = run(&["unbind", "client", "--scope", "tech"], b"");
+    assert!(unbound.status.success(), "{:?}", unbound);
+    assert!(String::from_utf8_lossy(&unbound.stdout).contains("Unbound client"));
+    let after_unbind = run(&["read", "--scope", "tech", "--list", "--json"], b"");
+    let json: serde_json::Value = serde_json::from_slice(&after_unbind.stdout).unwrap();
+    assert!(json["secrets"].as_object().unwrap().is_empty());
+
+    // Phase 1: audit filters work cleanly.
+    let filtered = run(&["audit", "--workflow", "read", "--tail", "1"], b"");
+    assert!(filtered.status.success(), "{:?}", filtered);
+    let lines: Vec<_> = String::from_utf8(filtered.stdout)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(lines.len(), 1);
+    let event: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
+    assert_eq!(event["workflow"], "read");
 }

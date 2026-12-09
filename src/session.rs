@@ -1,6 +1,6 @@
-mod desktop;
-mod policy;
-mod signing;
+pub(crate) mod desktop;
+pub(crate) mod policy;
+pub(crate) mod signing;
 
 use crate::{
     audit::{self, Caller, Log, Request, valid_label},
@@ -468,6 +468,11 @@ fn serve_with_desktop(
     mut sample: impl FnMut() -> (u64, bool),
 ) -> Result<()> {
     let session_id = Uuid::new_v4().to_string();
+    let cdhash = profile
+        .cdhash
+        .as_deref()
+        .context("Kee session requires a pinned 40-hex CDHash in session-profiles.json")?
+        .to_owned();
     let mut lifecycle = audit::Request::new(
         "session",
         "tech".to_owned(),
@@ -475,11 +480,11 @@ fn serve_with_desktop(
         profile_name.to_owned(),
     );
     lifecycle.kee_session = Some(session_id.clone());
-    lifecycle.recipient_cdhash = Some(profile.cdhash.clone());
+    lifecycle.recipient_cdhash = Some(cdhash.clone());
     let broker = Broker {
         log: Log::local()?,
         lifecycle,
-        cdhash: profile.cdhash,
+        cdhash,
         state: Mutex::default(),
         desktop: Mutex::default(),
     };

@@ -1,10 +1,16 @@
 pub mod audit;
+#[cfg(target_os = "macos")]
+pub mod broker;
 pub mod config;
+pub mod http_proxy;
 pub mod input;
 pub mod mappings;
 pub mod read;
 #[cfg(target_os = "macos")]
 pub mod session;
+pub mod transfer;
+#[cfg(target_os = "macos")]
+pub mod tui;
 pub mod ui;
 pub mod vault;
 

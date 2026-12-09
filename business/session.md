@@ -151,9 +151,44 @@ authenticate. Detailed mapping can expose entry structure and filenames.
 Treat these views as private operational metadata. Review their contents
 before sharing them outside the local workflow.
 
+## Unified multi-profile broker, `kee run`, and `kee admin`
+
+`kee broker` extends the single-profile foreground session into a unified local
+broker on a fixed Unix socket (`run/broker.sock`) that serves multiple
+`session-profiles.json` service profiles and `http-profiles.json` capability
+profiles with independent `mlock`-backed leases.
+
+- **Lock Screen and Touch ID**: macOS `com.apple.screenIsLocked` /
+  `com.apple.screenIsUnlocked` distributed notifications and
+  `CGSessionCopyCurrentDictionary` (`CGSSessionScreenIsLocked`) revoke active
+  leases on screen lock in addition to sleep/wake and console switch signals.
+  `per_request` HTTP profiles invoke `LocalAuthentication` (Touch ID / Apple
+  Watch companion) before each call.
+- **Local services (`kee run`)**: `kee run --profile NAME -- [ARGS...]` acquires
+  a profile's approved text and attachment credentials from the running broker
+  (or unlocks one-shot with `--oneshot`), verifies the configured binary's
+  SHA-256 digest before launch, injects env bindings, and delivers attachment
+  bytes via inherited `/dev/fd/<N>` pipes (`KEE_FILE_<ALIAS>`) without writing
+  plaintext files.
+- **Administration (`kee admin`)**:
+  - `kee admin status` reports protected installation state, Touch ID
+    availability, current binary CDHash, and running broker status.
+  - `kee admin approve PROFILE --binary PATH --alias ALIAS...` records the
+    binary's SHA-256 and CDHash into `session-profiles.json`.
+  - `kee admin install` prints the audited `sudo` installation script for
+    `/Library/Application Support/Kee`.
+  - `kee admin launchd [--user-mode]` prints a `LaunchAgent` plist.
+- **Interactive Control Center (`kee` / `kee ui`)**: embeds or attaches to the
+  broker so the operator can review pending requests, approve or lock leases,
+  browse policies, manually match vault entries by UUID, and filter `audit.jsonl`.
+  See [HTTP capability proxy and TUI](http.md).
+
 ## Request history
 
-`kee audit` prints the local `audit.jsonl` as JSON lines. Kee retains it in
+`kee audit [--tail N] [--workflow NAME] [--outcome NAME]` prints the local
+`audit.jsonl` as JSON lines with optional filtering. Kee installs a `SIGTERM`
+handler so terminated waits record an `interrupted` outcome rather than leaving
+hanging `requested` entries. Kee retains it in
 the selected Kee home without automatic expiry or rotation. Each record
 has a UTC timestamp, request ID, workflow, scope, aliases, recipient,
 caller metadata, and outcome. Session records include the Kee session ID

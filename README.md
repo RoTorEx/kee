@@ -92,6 +92,45 @@ Keep the catalog and consumer trusted. Code running in the consumer can read
 its own environment and can disclose received values. See
 [the read contract](business/read.md).
 
+## Control Center TUI, local broker, HTTP proxy, and VPS sync
+
+Run `kee` in an interactive terminal (or `kee ui`) to open the 4-tab Control
+Center for live requests, active leases, access policies, manual metadata-only
+vault matching, and filtered audit history.
+
+```sh
+# Interactive operator Control Center (embeds or attaches to the local broker)
+kee
+kee ui --user-mode
+
+# Multi-profile local broker, local services, and administration
+kee broker --user-mode
+kee broker status
+kee broker lock
+kee admin status
+kee admin approve my-service --binary /path/to/service --alias api-token --alias tls-cert
+kee run --profile my-service --user-mode -- --serve
+
+# Allowlisted HTTPS capability proxy (secrets injected via curl stdin, scrubbed from responses)
+kee http init-template cloudflare --name cf-read --alias cf-token
+kee http list
+kee http call cf-read GET https://api.cloudflare.com/client/v4/zones
+
+# VPS encrypted systemd-creds sync v2 (atomic rotate, drift verify, Docker template)
+kee transfer --scope tech --source api-token --target user@vps.example --credential api-token --rotate --reload-unit app.service
+kee transfer --scope tech --target-group prod-vps --verify
+kee transfer --docker-template prod-vps
+
+# Filtered audit history and catalog maintenance
+kee audit --tail 20 --workflow http
+kee match --scope tech my-alias --field "API Token" --env API_TOKEN --replace --terminal
+kee unbind --scope tech my-alias
+```
+
+See [HTTP capability proxy and TUI](business/http.md),
+[credential sessions and broker](business/session.md), and
+[the read and transfer contract](business/read.md).
+
 ## Inspect mappings and request history
 
 ```sh

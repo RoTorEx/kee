@@ -7,6 +7,8 @@ fn main() {
             .flag("-fobjc-arc")
             .compile("kee_session_platform");
         println!("cargo:rustc-link-lib=framework=AppKit");
+        println!("cargo:rustc-link-lib=framework=CoreGraphics");
+        println!("cargo:rustc-link-lib=framework=LocalAuthentication");
         println!("cargo:rustc-link-lib=framework=SystemConfiguration");
     }
 }

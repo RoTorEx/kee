@@ -1,5 +1,4 @@
 mod draft;
-mod transfer;
 mod update;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -16,8 +15,9 @@ use crossterm::{
 };
 use kee::{
     audit::{self, Attempt},
+    broker,
     config::{self, Config, Scope},
-    mappings, read, ui, vault,
+    http_proxy, mappings, read, transfer, ui, vault,
 };
 use std::{
     ffi::OsString,
@@ -45,11 +45,28 @@ struct Cli {
     #[arg(long, global = true, value_enum)]
     scope: Option<Scope>,
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
 }
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Open the spacious interactive Kee Control Center (default when run in a terminal)
+    #[cfg(target_os = "macos")]
+    Ui {
+        /// Policy directory (defaults to /Library/Application Support/Kee or Kee home)
+        #[arg(long)]
+        policy_dir: Option<PathBuf>,
+        /// Explicit broker Unix socket path
+        #[arg(long)]
+        socket: Option<PathBuf>,
+        /// Use current user's Kee home (~/.toolbelt/kee) instead of root-owned /Library
+        #[arg(long)]
+        user_mode: bool,
+        /// Default lease lifetime for an embedded broker, in seconds
+        #[arg(long, default_value_t = broker::DEFAULT_TTL_SECONDS,
+              value_parser = clap::value_parser!(u64).range(1..=broker::MAX_TTL_SECONDS))]
+        ttl_seconds: u64,
+    },
     /// Show which credential aliases are bound to outputs and session recipients
     Mappings {
         /// Explicit metadata-only alias map (default: the scope's catalog)
@@ -69,7 +86,17 @@ enum Commands {
         json: bool,
     },
     /// Show the local credential request history as JSON lines
-    Audit,
+    Audit {
+        /// Show only the last N matching events
+        #[arg(long)]
+        tail: Option<usize>,
+        /// Filter by workflow (read, session, broker, http, transfer, run)
+        #[arg(long)]
+        workflow: Option<String>,
+        /// Filter by outcome (requested, authorized, denied, aborted, interrupted, pending)
+        #[arg(long)]
+        outcome: Option<String>,
+    },
     /// Start a foreground credential session for one registered macOS recipient
     #[cfg(target_os = "macos")]
     Session {
@@ -82,6 +109,60 @@ enum Commands {
         #[arg(long, default_value_t = kee::session::DEFAULT_TTL_SECONDS,
               value_parser = clap::value_parser!(u64).range(1..=kee::session::MAX_TTL_SECONDS))]
         ttl_seconds: u64,
+    },
+    /// Run or control the unified multi-profile local credential broker
+    #[cfg(target_os = "macos")]
+    Broker {
+        #[command(subcommand)]
+        action: Option<BrokerAction>,
+        /// Policy directory (defaults to /Library/Application Support/Kee or Kee home in --user-mode)
+        #[arg(long)]
+        policy_dir: Option<PathBuf>,
+        /// Explicit Unix socket path
+        #[arg(long)]
+        socket: Option<PathBuf>,
+        /// Run using the current user's Kee home (~/.toolbelt/kee) instead of root-owned /Library
+        #[arg(long)]
+        user_mode: bool,
+        /// Default lease lifetime after approval, in seconds
+        #[arg(long, default_value_t = broker::DEFAULT_TTL_SECONDS,
+              value_parser = clap::value_parser!(u64).range(1..=broker::MAX_TTL_SECONDS))]
+        ttl_seconds: u64,
+        /// Serve without an interactive console (for launchd or TUI attachment)
+        #[arg(long)]
+        headless: bool,
+    },
+    /// Launch a registered local service with its approved env and attachment credentials
+    #[cfg(target_os = "macos")]
+    Run {
+        /// Service profile name from session-profiles.json
+        #[arg(long)]
+        profile: String,
+        /// Policy directory
+        #[arg(long)]
+        policy_dir: Option<PathBuf>,
+        /// Explicit broker socket path
+        #[arg(long)]
+        socket: Option<PathBuf>,
+        /// Use user-owned Kee home policy instead of protected /Library
+        #[arg(long)]
+        user_mode: bool,
+        /// Unlock directly in this terminal instead of acquiring from a running broker
+        #[arg(long)]
+        oneshot: bool,
+        #[arg(last = true)]
+        args: Vec<OsString>,
+    },
+    /// Invoke an allowlisted HTTPS API through Kee without exposing secrets to the caller
+    Http {
+        #[command(subcommand)]
+        action: HttpAction,
+    },
+    /// Inspect protected installation, approve binaries, and generate install/launchd setup
+    #[cfg(target_os = "macos")]
+    Admin {
+        #[command(subcommand)]
+        action: AdminAction,
     },
     /// Deliver named secrets to one command, without printing values
     Read {
@@ -113,20 +194,41 @@ enum Commands {
         #[arg(last = true)]
         command: Vec<OsString>,
     },
-    /// Install one Kee alias as an encrypted systemd credential over SSH
+    /// Install, rotate, or drift-verify encrypted systemd credentials over SSH
     Transfer {
-        /// Credential alias in the scope catalog
+        /// Credential alias in the scope catalog (single-credential mode)
         #[arg(long)]
-        source: String,
+        source: Option<String>,
         /// SSH host or user@host (host key must already be trusted)
         #[arg(long)]
-        target: String,
+        target: Option<String>,
         /// systemd credential ID expected by the service
         #[arg(long)]
-        credential: String,
+        credential: Option<String>,
         /// Filename in the remote encrypted credential store
         #[arg(long)]
         file: Option<String>,
+        /// Declarative target group name from vps-targets.json (batch mode)
+        #[arg(long, conflicts_with_all = ["source", "target", "credential"])]
+        target_group: Option<String>,
+        /// Atomically replace an existing .cred file (keeping a 0600 .cred.prev rollback copy)
+        #[arg(long)]
+        rotate: bool,
+        /// Optional systemd unit to reload-or-restart after verified install/rotate
+        #[arg(long)]
+        reload_unit: Option<String>,
+        /// Zero-exposure salted-hash drift check (MATCH / DRIFT / MISSING) instead of installing
+        #[arg(long, conflicts_with = "rotate")]
+        verify: bool,
+        /// List configured VPS target groups from vps-targets.json without unlocking
+        #[arg(long)]
+        list_targets: bool,
+        /// Emit target list as JSON (with --list-targets)
+        #[arg(long, requires = "list_targets")]
+        json: bool,
+        /// Print a systemd LoadCredentialEncrypted + Docker Compose tmpfs template for a target group
+        #[arg(long)]
+        docker_template: Option<String>,
         /// Request the password in a separate native Terminal window
         #[arg(long)]
         terminal: bool,
@@ -160,12 +262,32 @@ enum Commands {
         /// Read the master password from a private pipe for an exact binding
         #[arg(long, requires = "entry_uuid")]
         password_stdin: bool,
+        /// Replace an existing alias in the catalog
+        #[arg(long)]
+        replace: bool,
+        /// Request the password and picker in a separate native Terminal window
+        #[arg(long, conflicts_with = "password_stdin")]
+        terminal: bool,
+        #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u64).range(1..=900))]
+        timeout_seconds: u64,
+        /// Metadata-only access catalog (defaults to the scope catalog)
+        #[arg(long)]
+        catalog: Option<PathBuf>,
+    },
+    /// Remove an alias from the metadata-only access catalog (keeps the vault entry)
+    Unbind {
+        alias: String,
         /// Metadata-only access catalog (defaults to the scope catalog)
         #[arg(long)]
         catalog: Option<PathBuf>,
     },
     #[command(name = "__read-unlock", hide = true)]
     ReadUnlock {
+        #[arg(long)]
+        socket: PathBuf,
+    },
+    #[command(name = "__match-unlock", hide = true)]
+    MatchUnlock {
         #[arg(long)]
         socket: PathBuf,
     },
@@ -205,6 +327,106 @@ enum Commands {
     Doctor,
     /// Install the latest GitHub release using gh
     Update,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Subcommand)]
+enum BrokerAction {
+    /// Print status of a running Kee broker
+    Status {
+        #[arg(long)]
+        socket: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Lock one active lease (e.g. http:cloudflare) or all leases on a running broker
+    Lock {
+        #[arg(long)]
+        socket: Option<PathBuf>,
+        /// Specific lease key (`service:<name>` or `http:<name>`); omit to lock all
+        #[arg(long)]
+        key: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum HttpAction {
+    /// List configured HTTP capability profiles without unlocking the vault
+    List {
+        #[arg(long)]
+        policy_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create a starter HTTP profile from a built-in provider template
+    InitTemplate {
+        /// Provider template: cloudflare, cloudflare-write, porkbun, hetzner, github, linear, openrouter
+        provider: String,
+        /// Profile name to save in http-profiles.json
+        #[arg(long)]
+        name: String,
+        /// Primary credential alias in access.json
+        #[arg(long)]
+        alias: String,
+        /// Secondary alias (required for porkbun secret API key)
+        #[arg(long)]
+        second_alias: Option<String>,
+        #[arg(long)]
+        policy_dir: Option<PathBuf>,
+    },
+    /// Execute an allowlisted HTTPS request through Kee (via running broker or one-shot)
+    Call {
+        /// Profile name in http-profiles.json
+        profile: String,
+        /// HTTP method (GET, POST, PUT, PATCH, DELETE)
+        method: String,
+        /// Full HTTPS URL (must match the profile's host and path allowlist)
+        url: String,
+        /// Extra request header (`Name: Value`), repeatable
+        #[arg(short = 'H', long = "header")]
+        headers: Vec<String>,
+        /// Request body string (for JSON injection profiles, must be a JSON object)
+        #[arg(long)]
+        body: Option<String>,
+        /// Broker socket path (auto-detected if omitted)
+        #[arg(long)]
+        socket: Option<PathBuf>,
+        /// Policy directory for standalone --terminal / --password-stdin mode
+        #[arg(long)]
+        policy_dir: Option<PathBuf>,
+        /// Unlock in a separate native Terminal window if broker is not used
+        #[arg(long, conflicts_with = "password_stdin")]
+        terminal: bool,
+        /// Private pipe unlock for standalone automated tests
+        #[arg(long)]
+        password_stdin: bool,
+    },
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Subcommand)]
+enum AdminAction {
+    /// Inspect protected installation, Touch ID, CDHash, and running broker status
+    Status,
+    /// Print the audited sudo installation script for /Library/Application Support/Kee
+    Install,
+    /// Compute SHA-256 and CDHash of a local binary/script and register a service profile
+    Approve {
+        profile: String,
+        #[arg(long)]
+        binary: PathBuf,
+        #[arg(long = "alias", required = true)]
+        aliases: Vec<String>,
+        #[arg(long)]
+        description: Option<String>,
+        #[arg(long)]
+        policy_dir: Option<PathBuf>,
+    },
+    /// Print a macOS LaunchAgent plist for running `kee broker` on login
+    Launchd {
+        #[arg(long)]
+        user_mode: bool,
+    },
 }
 
 fn entry_uuid(value: &str) -> std::result::Result<uuid::Uuid, &'static str> {
@@ -301,6 +523,7 @@ fn prompt_input(label: &str, masked: bool) -> Result<Option<Zeroizing<String>>> 
 
 fn run() -> Result<()> {
     ensure!(cfg!(target_os = "macos"), "kee supports macOS only");
+    audit::install_signal_handlers();
     let Cli {
         scope,
         command,
@@ -310,7 +533,31 @@ fn run() -> Result<()> {
         eprintln!("Kee state directory: {}", path.display());
     }
     let required_scope = || scope.context("Choose a database with --scope life or --scope tech");
+    let Some(command) = command else {
+        if io::IsTerminal::is_terminal(&io::stdin()) && io::IsTerminal::is_terminal(&io::stderr()) {
+            #[cfg(target_os = "macos")]
+            {
+                return kee::tui::run(None, None, false, broker::DEFAULT_TTL_SECONDS);
+            }
+        }
+        use clap::CommandFactory;
+        Cli::command().print_help()?;
+        println!();
+        return Ok(());
+    };
     match command {
+        #[cfg(target_os = "macos")]
+        Commands::Ui {
+            policy_dir,
+            socket,
+            user_mode,
+            ttl_seconds,
+        } => kee::tui::run(
+            policy_dir.as_deref(),
+            socket.as_deref(),
+            user_mode,
+            ttl_seconds,
+        )?,
         Commands::Mappings {
             catalog,
             policy_dir,
@@ -327,7 +574,15 @@ fn run() -> Result<()> {
                 json,
             )?;
         }
-        Commands::Audit => audit::Log::local()?.print()?,
+        Commands::Audit {
+            tail,
+            workflow,
+            outcome,
+        } => audit::Log::local()?.print_filtered(&audit::Filter {
+            tail,
+            workflow,
+            outcome,
+        })?,
         #[cfg(target_os = "macos")]
         Commands::Session {
             profile,
@@ -340,6 +595,266 @@ fn run() -> Result<()> {
             );
             kee::session::serve(&profile, ttl_seconds, &policy_dir)?;
         }
+        #[cfg(target_os = "macos")]
+        Commands::Broker {
+            action,
+            policy_dir,
+            socket,
+            user_mode,
+            ttl_seconds,
+            headless,
+        } => match action {
+            Some(BrokerAction::Status { socket: s, json }) => {
+                let path = match s.or(socket) {
+                    Some(p) => p,
+                    None => broker::auto_socket()?,
+                };
+                let snap = broker::client_status(&path)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&snap)?);
+                } else {
+                    println!(
+                        "Kee broker ONLINE ({}) · {}",
+                        if snap.protected_mode {
+                            "protected"
+                        } else {
+                            "user mode"
+                        },
+                        snap.socket_path
+                    );
+                    println!(
+                        "  Desktop: {} · Touch ID: {} · Active leases: {} · Pending: {}",
+                        if snap.desktop_active {
+                            "active"
+                        } else {
+                            "locked"
+                        },
+                        if snap.touch_id_available { "yes" } else { "no" },
+                        snap.leases.len(),
+                        snap.pending.len()
+                    );
+                    for lease in &snap.leases {
+                        println!(
+                            "  ● {} ({}s left) · aliases: {}",
+                            lease.key,
+                            lease.remaining_seconds,
+                            lease.aliases.join(", ")
+                        );
+                    }
+                    for req in &snap.pending {
+                        println!(
+                            "  ⏳ {}:{} from {} (pid={}) · {}",
+                            req.kind, req.profile, req.requester, req.pid, req.detail
+                        );
+                    }
+                }
+            }
+            Some(BrokerAction::Lock { socket: s, key }) => {
+                let path = match s.or(socket) {
+                    Some(p) => p,
+                    None => broker::auto_socket()?,
+                };
+                let cleared = broker::client_lock(&path, key)?;
+                println!("Locked {cleared} active lease(s).");
+            }
+            None => {
+                broker::serve(
+                    policy_dir.as_deref(),
+                    socket.as_deref(),
+                    user_mode,
+                    ttl_seconds,
+                    headless,
+                )?;
+            }
+        },
+        #[cfg(target_os = "macos")]
+        Commands::Run {
+            profile,
+            policy_dir,
+            socket,
+            user_mode,
+            oneshot,
+            args,
+        } => {
+            let code = broker::run_profile(
+                &profile,
+                policy_dir.as_deref(),
+                socket.as_deref(),
+                user_mode,
+                oneshot,
+                &args,
+            )?;
+            std::process::exit(code);
+        }
+        Commands::Http { action } => match action {
+            HttpAction::List { policy_dir, json } => {
+                let dir = match policy_dir {
+                    Some(p) => p,
+                    None => config::state_dir()?,
+                };
+                let profiles = http_proxy::profiles_from(&dir)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&profiles)?);
+                } else if profiles.is_empty() {
+                    println!(
+                        "No HTTP capability profiles configured in {}",
+                        dir.display()
+                    );
+                } else {
+                    for (name, p) in &profiles {
+                        println!(
+                            "{name} · {} · hosts=[{}] · methods=[{}]",
+                            p.description,
+                            p.allowed_hosts.join(", "),
+                            p.allowed_methods.join(", ")
+                        );
+                        for inj in &p.inject {
+                            println!("  inject: {}", inj.summary());
+                        }
+                    }
+                }
+            }
+            HttpAction::InitTemplate {
+                provider,
+                name,
+                alias,
+                second_alias,
+                policy_dir,
+            } => {
+                let dir = match policy_dir {
+                    Some(p) => p,
+                    None => config::state_dir()?,
+                };
+                let profile =
+                    http_proxy::template_profile(&provider, &alias, second_alias.as_deref())?;
+                let path = http_proxy::save_profile(&dir, &name, profile)?;
+                println!(
+                    "Saved HTTP profile '{name}' ({provider}) to {}",
+                    path.display()
+                );
+            }
+            HttpAction::Call {
+                profile,
+                method,
+                url,
+                headers,
+                body,
+                socket,
+                policy_dir,
+                terminal,
+                password_stdin,
+            } => {
+                read::disable_core_dumps()?;
+                let parsed_headers = headers
+                    .into_iter()
+                    .map(|raw| {
+                        let (k, v) = raw
+                            .split_once(':')
+                            .context("Headers must use 'Name: Value' format")?;
+                        Ok((k.trim().to_owned(), v.trim().to_owned()))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let req = http_proxy::HttpRequest {
+                    method: method.to_ascii_uppercase(),
+                    url,
+                    headers: parsed_headers,
+                    body: body.map(String::into_bytes),
+                };
+                let use_standalone = terminal || password_stdin || policy_dir.is_some();
+                let response = if !use_standalone {
+                    let sock = match socket {
+                        Some(p) => p,
+                        None => broker::auto_socket()?,
+                    };
+                    let requester = audit::Caller::local()
+                        .reported_session
+                        .unwrap_or_else(|| format!("kee-http:{}", std::process::id()));
+                    match broker::client_http_call(&sock, &profile, &requester, req)? {
+                        broker::HttpCallResult::Response(resp) => resp,
+                        broker::HttpCallResult::Pending(msg) => bail!("[locked] {msg}"),
+                    }
+                } else {
+                    let dir = match policy_dir {
+                        Some(p) => p,
+                        None => config::state_dir()?,
+                    };
+                    let cfg = Config::load_from(&dir, Scope::Tech)?;
+                    let catalog = read::Catalog::load(&dir.join("access.json"))?;
+                    let http_profile = http_proxy::profiles_from(&dir)?
+                        .remove(&profile)
+                        .with_context(|| format!("Unknown HTTP profile '{profile}'"))?;
+                    http_proxy::validate_request(&http_profile, &req)?;
+                    let selection = http_profile.selection(&catalog)?;
+                    let audit_req = audit::Request::new(
+                        "http",
+                        "tech".into(),
+                        http_profile.aliases(),
+                        format!("http:{profile} {} {}", req.method, req.url),
+                    );
+                    let mut attempt = Attempt::begin(audit_req)?;
+                    let values_res = if terminal {
+                        read::terminal_values(
+                            cfg,
+                            selection.clone(),
+                            false,
+                            Some(format!("kee http {profile} {} {}", req.method, req.url)),
+                            Duration::from_secs(300),
+                        )
+                    } else if password_stdin {
+                        let pw = read::prompt(true)?;
+                        read::selected_values(&cfg, &selection, false, &pw)
+                    } else {
+                        read::show_unlock(
+                            &cfg,
+                            &selection,
+                            false,
+                            Some(&format!("kee http {profile} {} {}", req.method, req.url)),
+                        );
+                        read::interactive_values(&cfg, &selection, false)
+                    };
+                    let values = match values_res {
+                        Ok(v) => v,
+                        Err(e) => {
+                            let (code, _) = read::classify_error(&e);
+                            attempt.set_error_code(code);
+                            return Err(e);
+                        }
+                    };
+                    attempt.authorize()?;
+                    http_proxy::execute_http(&http_profile, &selection, &values, &req)?
+                };
+                if response.scrubbed_count > 0 {
+                    eprintln!(
+                        "Kee scrubbed {} secret occurrence(s) from the HTTP response.",
+                        response.scrubbed_count
+                    );
+                }
+                io::stdout().write_all(&response.body)?;
+                if !(200..300).contains(&response.status) {
+                    eprintln!("\nHTTP status: {}", response.status);
+                    std::process::exit(1);
+                }
+            }
+        },
+        #[cfg(target_os = "macos")]
+        Commands::Admin { action } => match action {
+            AdminAction::Status => broker::admin_status()?,
+            AdminAction::Install => broker::admin_install_script()?,
+            AdminAction::Approve {
+                profile,
+                binary,
+                aliases,
+                description,
+                policy_dir,
+            } => broker::admin_approve(
+                &profile,
+                &binary,
+                aliases,
+                description,
+                policy_dir.as_deref(),
+            )?,
+            AdminAction::Launchd { user_mode } => broker::admin_launchd_plist(user_mode)?,
+        },
         Commands::Read {
             names,
             catalog,
@@ -378,7 +893,7 @@ fn run() -> Result<()> {
                     Ok((catalog, config))
                 }
             })();
-            let attempt = if list || identify || command.is_empty() {
+            let mut attempt = if list || identify || command.is_empty() {
                 None
             } else {
                 let mut request = audit::Request::new(
@@ -431,27 +946,31 @@ fn run() -> Result<()> {
                 .collect::<Result<read::Selection>>()?;
             read::validate_selection(&selection, identify)?;
             config.validate()?;
-            let consumer = command.first().map(|program| {
-                Path::new(program)
-                    .file_name()
-                    .unwrap_or(program)
-                    .to_string_lossy()
-                    .into_owned()
-            });
-            let data = if terminal {
+            let consumer = (!command.is_empty()).then(|| read::format_consumer_command(&command));
+            let values_result = if terminal {
                 read::terminal_values(
                     config,
                     selection.clone(),
                     identify,
                     consumer,
                     Duration::from_secs(timeout_seconds),
-                )?
+                )
             } else if password_stdin {
                 let password = read::prompt(true)?;
-                read::selected_values(&config, &selection, identify, &password)?
+                read::selected_values(&config, &selection, identify, &password)
             } else {
                 read::show_unlock(&config, &selection, identify, consumer.as_deref());
-                read::interactive_values(&config, &selection, identify)?
+                read::interactive_values(&config, &selection, identify)
+            };
+            let data = match values_result {
+                Ok(data) => data,
+                Err(error) => {
+                    if let Some(attempt) = attempt.as_mut() {
+                        let (code, _) = read::classify_error(&error);
+                        attempt.set_error_code(code);
+                    }
+                    return Err(error);
+                }
             };
             if identify {
                 let id = uuid::Uuid::parse_str(std::str::from_utf8(&data[0])?)
@@ -469,9 +988,57 @@ fn run() -> Result<()> {
             target,
             credential,
             file,
+            target_group,
+            rotate,
+            reload_unit,
+            verify,
+            list_targets,
+            json,
+            docker_template,
             terminal,
         } => {
-            let destination = transfer::Destination::new(target, credential, file)?;
+            if list_targets {
+                let targets = transfer::targets_from(&config::state_dir()?)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&targets)?);
+                } else if targets.is_empty() {
+                    println!("No VPS target groups configured in vps-targets.json");
+                } else {
+                    for (name, t) in &targets {
+                        println!("{name} · {} · host={}", t.description, t.host);
+                        for c in &t.credentials {
+                            println!(
+                                "  {} → {} ({:?})",
+                                c.alias,
+                                c.file
+                                    .clone()
+                                    .unwrap_or_else(|| format!("{}.cred", c.credential)),
+                                c.mode
+                            );
+                        }
+                    }
+                }
+                return Ok(());
+            }
+            if let Some(group_name) = docker_template {
+                let targets = transfer::targets_from(&config::state_dir()?)?;
+                let group = targets
+                    .get(&group_name)
+                    .with_context(|| format!("Unknown VPS target group '{group_name}'"))?;
+                let creds: Vec<(String, String)> = group
+                    .credentials
+                    .iter()
+                    .map(|c| {
+                        let f = c
+                            .file
+                            .clone()
+                            .unwrap_or_else(|| format!("{}.cred", c.credential));
+                        (c.credential.clone(), f)
+                    })
+                    .collect();
+                println!("{}", transfer::render_docker_template(&group_name, &creds)?);
+                return Ok(());
+            }
             let scope = required_scope()?;
             let loaded = (|| -> Result<_> {
                 let config = Config::load(scope)?;
@@ -482,42 +1049,129 @@ fn run() -> Result<()> {
                 );
                 Ok((config, catalog))
             })();
-            let mut request = audit::Request::new(
-                "transfer",
-                scope.to_string(),
-                Vec::new(),
-                destination.description(),
-            );
-            request.record_aliases(std::slice::from_ref(&source), |name| {
+            let (plan, effective_reload) = if let Some(group_name) = target_group {
+                let targets = transfer::targets_from(&config::state_dir()?)?;
+                let group = targets
+                    .get(&group_name)
+                    .with_context(|| format!("Unknown VPS target group '{group_name}'"))?;
+                let items = group
+                    .credentials
+                    .iter()
+                    .map(|c| {
+                        let dest = transfer::Destination::new(
+                            group.host.clone(),
+                            c.credential.clone(),
+                            c.file.clone(),
+                        )?;
+                        Ok((c.alias.clone(), dest))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                (items, reload_unit.or_else(|| group.reload_unit.clone()))
+            } else {
+                let source = source.context("Provide --source or --target-group")?;
+                let target = target.context("Provide --target or --target-group")?;
+                let credential = credential.context("Provide --credential or --target-group")?;
+                let dest = transfer::Destination::new(target, credential, file)?;
+                (vec![(source, dest)], reload_unit)
+            };
+            let workflow = if verify {
+                "transfer_verify"
+            } else if rotate {
+                "transfer_rotate"
+            } else {
+                "transfer"
+            };
+            let alias_names: Vec<String> = plan.iter().map(|(a, _)| a.clone()).collect();
+            let recipient_desc = plan
+                .iter()
+                .map(|(_, d)| d.description())
+                .collect::<Vec<_>>()
+                .join("; ");
+            let mut request =
+                audit::Request::new(workflow, scope.to_string(), Vec::new(), recipient_desc);
+            request.record_aliases(&alias_names, |name| {
                 loaded
                     .as_ref()
                     .is_ok_and(|(_, catalog)| catalog.secrets.contains_key(name))
             });
-            let attempt = Attempt::begin(request)?;
+            let mut attempt = Attempt::begin(request)?;
             let (config, catalog) = loaded?;
-            let mut binding = catalog
-                .secrets
-                .get(&source)
-                .context("Unknown source alias; use kee read --list")?
-                .clone();
-            binding.description = format!(
-                "Install encrypted credential at {}",
-                destination.description()
-            );
+            let mut selection = Vec::with_capacity(plan.len());
+            for (alias, dest) in &plan {
+                let mut binding = catalog
+                    .secrets
+                    .get(alias)
+                    .with_context(|| {
+                        format!("Unknown source alias '{alias}'; use kee read --list")
+                    })?
+                    .clone();
+                binding.description = format!(
+                    "{} encrypted credential at {}",
+                    if verify {
+                        "Verify"
+                    } else if rotate {
+                        "Rotate"
+                    } else {
+                        "Install"
+                    },
+                    dest.description()
+                );
+                selection.push((alias.clone(), binding));
+            }
             read::disable_core_dumps()?;
-            eprintln!("Transfer {} → {}", source, destination.description());
-            let selection = vec![(source, binding)];
-            let data = if terminal {
-                read::terminal_values(config, selection, false, None, Duration::from_secs(300))?
+            for (alias, dest) in &plan {
+                eprintln!(
+                    "{} {} → {}",
+                    if verify {
+                        "Verify"
+                    } else if rotate {
+                        "Rotate"
+                    } else {
+                        "Transfer"
+                    },
+                    alias,
+                    dest.description()
+                );
+            }
+            let values_res = if terminal {
+                read::terminal_values(config, selection, false, None, Duration::from_secs(300))
             } else {
-                read::interactive_values(&config, &selection, false)?
+                read::interactive_values(&config, &selection, false)
+            };
+            let data = match values_res {
+                Ok(v) => v,
+                Err(e) => {
+                    let (code, _) = read::classify_error(&e);
+                    attempt.set_error_code(code);
+                    return Err(e);
+                }
             };
             attempt.authorize()?;
-            destination.install(&data[0])?;
-            println!(
-                "Installed encrypted credential at {}",
-                destination.description()
-            );
+            let mut drift_found = false;
+            for (idx, ((alias, dest), value)) in plan.iter().zip(data.iter()).enumerate() {
+                if verify {
+                    let status = dest.verify_drift(value)?;
+                    println!("{status}\t{alias}\t{}", dest.description());
+                    if status != transfer::DriftStatus::Match {
+                        drift_found = true;
+                    }
+                } else {
+                    let unit_for_step = if idx + 1 == plan.len() {
+                        effective_reload.as_deref()
+                    } else {
+                        None
+                    };
+                    dest.install_opts(value, rotate, unit_for_step)?;
+                    println!(
+                        "{} encrypted credential at {}",
+                        if rotate { "Rotated" } else { "Installed" },
+                        dest.description()
+                    );
+                }
+            }
+            if drift_found {
+                std::process::exit(2);
+            }
         }
         Commands::Match {
             alias,
@@ -528,6 +1182,9 @@ fn run() -> Result<()> {
             attachment_name,
             query,
             password_stdin,
+            replace,
+            terminal,
+            timeout_seconds,
             catalog,
         } => {
             read::disable_core_dumps()?;
@@ -538,12 +1195,29 @@ fn run() -> Result<()> {
                 Some(path) => path,
                 None => scope.catalog_path()?,
             };
-            let source = read::BindSource::new(field, env, attachment_name)?;
+            let source =
+                read::BindSource::new(field.clone(), env.clone(), attachment_name.clone())?;
             ensure!(
                 !password_stdin || source.is_exact(),
                 "A piped binding needs an exact field or --attachment-name"
             );
-            read::Catalog::check_alias(&path, &config, &alias)?;
+            read::Catalog::check_alias_opts(&path, &config, &alias, replace)?;
+            if terminal {
+                let id = read::terminal_match(
+                    config,
+                    path,
+                    alias.clone(),
+                    field,
+                    env,
+                    attachment_name,
+                    entry_uuid,
+                    query,
+                    replace,
+                    Duration::from_secs(timeout_seconds),
+                )?;
+                println!("Bound {alias} → {id}");
+                return Ok(());
+            }
             let header = [
                 "  Kee · Bind credential".to_owned(),
                 format!(
@@ -585,10 +1259,21 @@ fn run() -> Result<()> {
                 )?
                 .context("Cancelled; no binding saved")?
             };
-            let id = matches.bind(choice, &path, &config, &alias)?;
+            let id = matches.bind_opts(choice, &path, &config, &alias, replace)?;
             println!("Bound {alias} → {id}");
         }
+        Commands::Unbind { alias, catalog } => {
+            let scope = required_scope()?;
+            let config = Config::load(scope)?;
+            let path = match catalog {
+                Some(path) => path,
+                None => scope.catalog_path()?,
+            };
+            let removed = read::Catalog::unbind(&path, &config, &alias)?;
+            println!("Unbound {alias} (was {})", removed.locator());
+        }
         Commands::ReadUnlock { socket } => read::unlock_helper(&socket)?,
+        Commands::MatchUnlock { socket } => read::match_unlock_helper(&socket)?,
         Commands::Config {
             database,
             key_file,
@@ -665,10 +1350,10 @@ fn run() -> Result<()> {
             println!("KeePassXC CLI: available");
             println!(
                 "GUI: {}",
-                if vault::gui_running()? {
-                    "open; save and quit before adding"
-                } else {
-                    "closed"
+                match vault::gui_status() {
+                    vault::GuiStatus::Running => "open; save and quit before adding",
+                    vault::GuiStatus::Closed => "closed",
+                    vault::GuiStatus::Unknown => "unknown (process check restricted)",
                 }
             );
             println!("No database unlock or secret reads performed.");

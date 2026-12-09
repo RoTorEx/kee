@@ -101,7 +101,7 @@ fn checked_cdhash(code: &Owned) -> Result<String> {
     }
 }
 
-pub(super) fn check_self() -> Result<()> {
+pub(crate) fn check_self() -> Result<()> {
     let mut code = ptr::null();
     // SecCodeCopySelf returns a retained reference to this running process.
     let code = unsafe { code_result(SecCodeCopySelf(0, &mut code), code)? };
@@ -109,7 +109,7 @@ pub(super) fn check_self() -> Result<()> {
     Ok(())
 }
 
-pub(super) struct Peer {
+pub(crate) struct Peer {
     audit_token: [u32; 8],
     pub caller: Caller,
 }

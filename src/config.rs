@@ -143,7 +143,7 @@ impl Config {
         Self::load_from(&state_dir()?, scope)
     }
 
-    pub(crate) fn load_from(dir: &Path, scope: Scope) -> Result<Self> {
+    pub fn load_from(dir: &Path, scope: Scope) -> Result<Self> {
         let document = config_document_from(dir)?;
         let selected = document
             .get("scopes")

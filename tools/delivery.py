@@ -22,7 +22,7 @@ REPO = re.search(r'^repository = "https://github\.com/([^"]+)"', MANIFEST, re.M)
 LOCAL_HOME_PATH = re.compile(rb"/(?:Users|home)/[^/\s\x00]+/")
 PACKAGE_DOCS = (
     "README.md", "LICENSE", "CHANGELOG.md", "BUSINESS.md", "examples/access.json",
-    "business/read.md", "business/session.md", "business/workflows.md",
+    "business/read.md", "business/session.md", "business/http.md", "business/workflows.md",
     "docs/research/credential-sessions.md",
 )
 

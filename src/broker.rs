@@ -396,6 +396,7 @@ impl BrokerEngine {
     }
 
     pub fn snapshot(&self) -> Result<BrokerSnapshot> {
+        let _ = self.reload_policies();
         self.expire_all()?;
         let state = self
             .state
@@ -443,6 +444,7 @@ impl BrokerEngine {
         password: &str,
         ttl: Option<Duration>,
     ) -> Result<String> {
+        let _ = self.reload_policies();
         let generation = self
             .active_generation()
             .context("Unlock requires an active unlocked macOS desktop session")?;
@@ -643,6 +645,7 @@ impl BrokerEngine {
                         },
                     );
                 }
+                let _ = self.reload_policies();
                 let (expected_aliases, expected_cdhash, protected) = {
                     let bundle = self
                         .bundle
@@ -756,6 +759,7 @@ impl BrokerEngine {
                         },
                     );
                 }
+                let _ = self.reload_policies();
                 let http_profile = {
                     let bundle = self
                         .bundle

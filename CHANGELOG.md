@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Hot-reload `access.json`, `session-profiles.json`, and `http-profiles.json`
+  in the running local broker before `approve`, `acquire`, `http call`, and
+  `status` so newly added profiles and rebound aliases work immediately without
+  restarting the background broker.
+
 ## [0.4.0] - 2026-12-09
 
 

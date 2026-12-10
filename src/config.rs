@@ -10,6 +10,75 @@ use std::{
 };
 
 pub const DEFAULT_CLI: &str = "/Applications/KeePassXC.app/Contents/MacOS/keepassxc-cli";
+pub const DEFAULT_BROKER_TTL_SECONDS: u64 = 14_400;
+pub const MAX_BROKER_TTL_SECONDS: u64 = 43_200;
+
+fn default_broker_ttl() -> u64 {
+    DEFAULT_BROKER_TTL_SECONDS
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct BrokerSettings {
+    #[serde(default = "default_broker_ttl")]
+    pub ttl_seconds: u64,
+    #[serde(default = "default_true")]
+    pub revoke_on_screen_lock: bool,
+    #[serde(default = "default_true")]
+    pub touch_id_for_per_request: bool,
+}
+
+impl Default for BrokerSettings {
+    fn default() -> Self {
+        Self {
+            ttl_seconds: DEFAULT_BROKER_TTL_SECONDS,
+            revoke_on_screen_lock: true,
+            touch_id_for_per_request: true,
+        }
+    }
+}
+
+impl BrokerSettings {
+    pub fn load_from(dir: &Path) -> Result<Self> {
+        let document = config_document_from(dir)?;
+        let Some(raw) = document.get("broker") else {
+            return Ok(Self::default());
+        };
+        let settings: Self = serde_json::from_value(raw.clone())
+            .context("Invalid broker settings in config.json")?;
+        ensure!(
+            (1..=MAX_BROKER_TTL_SECONDS).contains(&settings.ttl_seconds),
+            "broker.ttl_seconds must be between 1 and {MAX_BROKER_TTL_SECONDS}"
+        );
+        Ok(settings)
+    }
+
+    pub fn save_to(&self, dir: &Path) -> Result<PathBuf> {
+        ensure!(
+            (1..=MAX_BROKER_TTL_SECONDS).contains(&self.ttl_seconds),
+            "broker.ttl_seconds must be between 1 and {MAX_BROKER_TTL_SECONDS}"
+        );
+        private_dir(dir)?;
+        let lock = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(dir.join(".config.lock"))?;
+        FileExt::lock_exclusive(&lock)?;
+        let mut document = config_document_from(dir)?;
+        document.insert("broker".into(), serde_json::to_value(self)?);
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        serde_json::to_writer_pretty(&mut file, &document)?;
+        file.as_file().sync_all()?;
+        let path = dir.join("config.json");
+        file.persist(&path)?;
+        Ok(path)
+    }
+}
 
 #[derive(Clone, Copy, ValueEnum)]
 pub enum Scope {
@@ -167,7 +236,7 @@ impl Config {
         Ok(())
     }
 
-    pub(crate) fn validate_vault(&self) -> Result<()> {
+    pub fn validate_vault(&self) -> Result<()> {
         ensure!(self.database.is_file(), "Database file does not exist");
         if let Some(path) = &self.key_file {
             ensure!(path.is_file(), "Key file does not exist");

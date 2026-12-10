@@ -602,10 +602,15 @@ impl BindMatches {
     }
 }
 
+fn serialize_uuid<S: serde::Serializer>(id: &Uuid, s: S) -> std::result::Result<S::Ok, S::Error> {
+    s.serialize_str(&id.to_string())
+}
+
 /// Metadata-only view of one KDBX entry for interactive manual matching.
 /// Never stores or exposes secret field values or attachment bytes.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct VaultEntryMeta {
+    #[serde(serialize_with = "serialize_uuid")]
     pub uuid: Uuid,
     pub path: String,
     pub title: String,

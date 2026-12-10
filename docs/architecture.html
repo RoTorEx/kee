@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Kee v0.5.0 + Harness — Architecture Diagrams</title>
+<title>Kee v0.5.1 + svc + Harness — Architecture Diagrams</title>
 <style>
   :root {
     --bg: #0b0f16;
@@ -21,111 +21,29 @@
     --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
   }
   * { box-sizing: border-box; }
-  body {
-    margin: 0;
-    background: var(--bg);
-    color: var(--text);
-    font-family: var(--sans);
-    padding: 24px 18px 64px;
-  }
+  body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--sans); padding: 24px 18px 64px; }
   .wrap { max-width: 1240px; margin: 0 auto; }
-  header {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    align-items: center;
-    gap: 12px;
-    margin-bottom: 20px;
-    padding-bottom: 14px;
-    border-bottom: 1px solid var(--border);
-  }
+  header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 20px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
   h1 { margin: 0; font-size: 21px; letter-spacing: -0.02em; }
   .pills { display: flex; flex-wrap: wrap; gap: 8px; }
-  .pill {
-    font-family: var(--mono);
-    font-size: 11.5px;
-    padding: 4px 10px;
-    border-radius: 999px;
-    border: 1px solid var(--border);
-    background: var(--surface);
-  }
+  .pill { font-family: var(--mono); font-size: 11.5px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); }
   .pill.g { color: var(--green); border-color: rgba(63,185,80,.45); }
   .pill.b { color: var(--blue); border-color: rgba(88,166,255,.45); }
   .pill.r { color: var(--red); border-color: rgba(248,81,73,.45); }
-
-  .sec-head {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    align-items: center;
-    gap: 10px;
-    margin: 26px 0 10px;
-  }
-  .sec-head h2 {
-    margin: 0;
-    font-size: 16px;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .sec-head .tag {
-    font-family: var(--mono);
-    font-size: 11px;
-    padding: 2px 7px;
-    border-radius: 5px;
-    background: rgba(88,166,255,.14);
-    color: var(--blue);
-    border: 1px solid rgba(88,166,255,.35);
-  }
-
-  .diagram-card {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 14px;
-    padding: 14px;
-    overflow-x: auto;
-  }
-  .diagram-card svg {
-    display: block;
-    width: 100%;
-    height: auto;
-    min-width: 980px;
-  }
-
+  .sec-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin: 26px 0 10px; }
+  .sec-head h2 { margin: 0; font-size: 16px; display: flex; align-items: center; gap: 8px; }
+  .sec-head .tag { font-family: var(--mono); font-size: 11px; padding: 2px 7px; border-radius: 5px; background: rgba(88,166,255,.14); color: var(--blue); border: 1px solid rgba(88,166,255,.35); }
+  .diagram-card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 14px; overflow-x: auto; }
+  .diagram-card svg { display: block; width: 100%; height: auto; min-width: 980px; }
   .tabs { display: flex; flex-wrap: wrap; gap: 8px; }
-  .tab {
-    background: var(--surface);
-    color: var(--muted);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 6px 12px;
-    font-size: 12.5px;
-    font-weight: 600;
-    cursor: pointer;
-    transition: all .15s;
-  }
+  .tab { background: var(--surface); color: var(--muted); border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; font-size: 12.5px; font-weight: 600; cursor: pointer; transition: all .15s; }
   .tab:hover { color: var(--text); border-color: var(--blue); }
-  .tab.active {
-    background: rgba(88,166,255,.16);
-    color: var(--blue);
-    border-color: var(--blue);
-  }
+  .tab.active { background: rgba(88,166,255,.16); color: var(--blue); border-color: var(--blue); }
   .panel { display: none; }
   .panel.active { display: block; }
-
-  .legend {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 16px;
-    margin-top: 10px;
-    padding: 8px 10px 2px;
-    font-size: 12px;
-    color: var(--muted);
-    border-top: 1px dashed var(--border);
-  }
+  .legend { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 10px; padding: 8px 10px 2px; font-size: 12px; color: var(--muted); border-top: 1px dashed var(--border); }
   .legend span { display: inline-flex; align-items: center; gap: 6px; }
   .dot { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
-
   svg text { font-family: var(--sans); }
   svg .mono { font-family: var(--mono); }
 </style>
@@ -133,133 +51,128 @@
 <body>
 <div class="wrap">
   <header>
-    <h1>Kee v0.5.0 + Harness — Single-Tool Secret Broker Architecture</h1>
+    <h1>Kee v0.5.1 + svc + Harness — Clean Two-Layer Architecture</h1>
     <div class="pills">
-      <span class="pill g">kee v0.5.0 · groups + native OAuth2</span>
-      <span class="pill b">TTL: 4h (14400s) · sleep auto-wipe</span>
-      <span class="pill r">0 plaintext on disk or in LLM context</span>
+      <span class="pill g">kee v0.5.1 · vault + RAM broker</span>
+      <span class="pill b">~/.agents/data/google.sqlite · per-machine</span>
+      <span class="pill r">svc setup · arrow-key TUI wizard</span>
     </div>
   </header>
 
-  <!-- =================================================================== -->
-  <!-- DIAGRAM 1: ARCHITECTURE LAYERS & TRUST BOUNDARY                     -->
-  <!-- =================================================================== -->
   <div class="sec-head">
-    <h2><span class="tag">01</span> System Layers, Dependencies &amp; Secret Boundary</h2>
+    <h2><span class="tag">01</span> Clean Separation: Kee (Vault + Broker) vs svc (Service Adapters)</h2>
   </div>
   <div class="diagram-card">
     <svg viewBox="0 0 1200 760" xmlns="http://www.w3.org/2000/svg">
       <defs>
-        <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-          <path d="M 0 1 L 10 5 L 0 9 z" fill="#58a6ff"/>
-        </marker>
-        <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-          <path d="M 0 1 L 10 5 L 0 9 z" fill="#3fb950"/>
-        </marker>
-        <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-          <path d="M 0 1 L 10 5 L 0 9 z" fill="#e3a73b"/>
-        </marker>
-        <marker id="arr-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-          <path d="M 0 1 L 10 5 L 0 9 z" fill="#bc8cff"/>
-        </marker>
-        <marker id="arr-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-          <path d="M 0 1 L 10 5 L 0 9 z" fill="#39c5cf"/>
-        </marker>
+        <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#58a6ff"/></marker>
+        <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#3fb950"/></marker>
+        <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#e3a73b"/></marker>
+        <marker id="arr-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#bc8cff"/></marker>
       </defs>
 
       <!-- LAYER 4: AGENTS -->
       <rect x="20" y="18" width="1160" height="106" rx="12" fill="#151d2b" stroke="#2f4364" stroke-width="1.5"/>
-      <text x="38" y="42" fill="#58a6ff" font-size="11.5" font-weight="700" letter-spacing="0.06em">LAYER 4 · AI AGENTS &amp; HARNESS (UNTRUSTED ZONE — ZERO SECRETS IN CONTEXT)</text>
+      <text x="38" y="42" fill="#58a6ff" font-size="11.5" font-weight="700" letter-spacing="0.06em">LAYER 4 · AI CLI AGENTS &amp; HARNESS (UNTRUSTED ZONE — ZERO SECRETS IN CONTEXT)</text>
 
-      <rect x="38" y="54" width="248" height="56" rx="8" fill="#1b2638" stroke="#3c5a8a"/>
-      <text x="52" y="76" fill="#e6edf3" font-size="13" font-weight="700">AI CLI Agents</text>
-      <text x="52" y="96" fill="#8b98ab" font-size="11.5" class="mono">Claude · Codex · Kimi · Gemini</text>
+      <rect x="38" y="54" width="290" height="56" rx="8" fill="#1b2638" stroke="#3c5a8a"/>
+      <text x="52" y="76" fill="#e6edf3" font-size="13" font-weight="700">Any CLI Agent (No MCP Required)</text>
+      <text x="52" y="96" fill="#8b98ab" font-size="11.5" class="mono">Claude · Codex · Kimi · Gemini · Qwen</text>
 
-      <rect x="310" y="54" width="290" height="56" rx="8" fill="#1b2638" stroke="#3c5a8a"/>
-      <text x="324" y="76" fill="#e6edf3" font-size="13" font-weight="700">Harness Routing (~/.agents)</text>
-      <text x="324" y="96" fill="#8b98ab" font-size="11.5" class="mono">ROUTING.md → tools/services.md</text>
+      <rect x="350" y="54" width="320" height="56" rx="8" fill="#1b2638" stroke="#3c5a8a"/>
+      <text x="364" y="76" fill="#e6edf3" font-size="13" font-weight="700">Harness Routing (~/.agents)</text>
+      <text x="364" y="96" fill="#8b98ab" font-size="11.5" class="mono">ROUTING.md → tools/services.md</text>
 
-      <rect x="624" y="54" width="538" height="56" rx="8" fill="#122126" stroke="#2d6a75"/>
-      <text x="640" y="76" fill="#39c5cf" font-size="13" font-weight="700">Single Interface · Zero MCP · Zero Custom Python Wrappers</text>
-      <text x="640" y="96" fill="#8b98ab" font-size="11.5" class="mono">kee http call &lt;profile&gt; &lt;METHOD&gt; &lt;URL&gt;   |   gh   |   kee read</text>
+      <rect x="692" y="54" width="470" height="56" rx="8" fill="#122126" stroke="#2d6a75"/>
+      <text x="708" y="76" fill="#39c5cf" font-size="13" font-weight="700">Operator Setup &amp; Morning Unlock (Zero CLI Flags)</text>
+      <text x="708" y="96" fill="#8b98ab" font-size="11.5" class="mono">svc setup (TUI wizard)   |   kee (Control Center)</text>
 
-      <!-- TRUST BOUNDARY LINE -->
+      <!-- TRUST BOUNDARY -->
       <line x1="20" y1="146" x2="1180" y2="146" stroke="#f85149" stroke-width="2" stroke-dasharray="8 6"/>
       <rect x="405" y="133" width="390" height="24" rx="12" fill="#2c1418" stroke="#f85149" stroke-width="1.3"/>
       <text x="600" y="149" text-anchor="middle" fill="#ff9490" font-size="11" font-weight="700">SECRET BOUNDARY · NO CREDENTIAL CROSSES UPWARD</text>
 
-      <!-- LAYER 3: EXECUTION CHANNELS -->
+      <!-- LAYER 3: DELIVERY CHANNELS -->
       <rect x="20" y="170" width="1160" height="148" rx="12" fill="#131c24" stroke="#2b454c" stroke-width="1.5"/>
-      <text x="38" y="194" fill="#3fb950" font-size="11.5" font-weight="700" letter-spacing="0.06em">LAYER 3 · DELIVERY CHANNELS (SEPARATED BY RISK LEVEL)</text>
+      <text x="38" y="194" fill="#3fb950" font-size="11.5" font-weight="700" letter-spacing="0.06em">LAYER 3 · SERVICE ADAPTERS &amp; INFRA CHANNELS (SEPARATED BY RISK)</text>
 
       <rect x="38" y="206" width="380" height="98" rx="9" fill="#112218" stroke="#2e7d45" stroke-width="1.5"/>
-      <text x="52" y="228" fill="#3fb950" font-size="13" font-weight="700">A. Daily Workspace (group:daily · Session 4h)</text>
-      <text x="52" y="248" fill="#e6edf3" font-size="11.5" class="mono">kee http call linear|todoist|notion|google-*</text>
-      <text x="52" y="268" fill="#8b98ab" font-size="11.5">1 morning password unlocks all daily profiles</text>
-      <text x="52" y="288" fill="#8b98ab" font-size="11.5">Native OAuth2 refresh + --body - / --out PATH</text>
+      <text x="52" y="228" fill="#3fb950" font-size="13" font-weight="700">A. Daily Workspace (~/.agents/scripts/svc)</text>
+      <text x="52" y="248" fill="#e6edf3" font-size="11.5" class="mono">svc linear | todoist | notion | google</text>
+      <text x="52" y="268" fill="#8b98ab" font-size="11.5">Verified via SHA-256 by kee run --profile workspace</text>
+      <text x="52" y="288" fill="#8b98ab" font-size="11.5">Decrypts local ~/.agents/data/google.sqlite in RAM</text>
 
       <rect x="434" y="206" width="360" height="98" rx="9" fill="#241b11" stroke="#a6741e" stroke-width="1.5"/>
-      <text x="448" y="228" fill="#e3a73b" font-size="13" font-weight="700">B. High-Risk Infra APIs (per_request Touch ID)</text>
-      <text x="448" y="248" fill="#e6edf3" font-size="11.5" class="mono">kee http call cf-write|porkbun|hetzner ...</text>
-      <text x="448" y="268" fill="#8b98ab" font-size="11.5">Strict host / method / path allowlist enforced</text>
-      <text x="448" y="288" fill="#8b98ab" font-size="11.5">Secrets via curl stdin · [REDACTED_BY_KEE]</text>
+      <text x="448" y="228" fill="#e3a73b" font-size="13" font-weight="700">B. Infra APIs (kee http call · Declarative)</text>
+      <text x="448" y="248" fill="#e6edf3" font-size="11.5" class="mono">kee http call cf-read|porkbun|custom ...</text>
+      <text x="448" y="268" fill="#8b98ab" font-size="11.5">Host/method/path allowlist + Touch ID on writes</text>
+      <text x="448" y="288" fill="#8b98ab" font-size="11.5">Curl stdin injection + [REDACTED_BY_KEE] scrub</text>
 
       <rect x="810" y="206" width="352" height="98" rx="9" fill="#1d182b" stroke="#7553b5" stroke-width="1.5"/>
-      <text x="824" y="228" fill="#bc8cff" font-size="13" font-weight="700">C. SSH, VPS &amp; GitHub (Direct Native Tools)</text>
-      <text x="824" y="248" fill="#e6edf3" font-size="11.5" class="mono">kee read ... -- ssh-add -t 15m -</text>
+      <text x="824" y="228" fill="#bc8cff" font-size="13" font-weight="700">C. GitHub, SSH &amp; Remote VPS</text>
+      <text x="824" y="248" fill="#e6edf3" font-size="11.5" class="mono">gh CLI  |  kee read -- ssh-add -t 15m -</text>
       <text x="824" y="268" fill="#8b98ab" font-size="11.5">kee transfer → systemd LoadCredentialEncrypted</text>
-      <text x="824" y="288" fill="#8b98ab" font-size="11.5">gh CLI for GitHub (RoTorEx / pixel-sparrow)</text>
+      <text x="824" y="288" fill="#8b98ab" font-size="11.5">Zero custom wrappers for GitHub or SSH</text>
 
-      <!-- LAYER 2: RAM BROKER -->
+      <!-- LAYER 2: KEE BROKER -->
       <rect x="20" y="344" width="1160" height="122" rx="12" fill="#181529" stroke="#533d82" stroke-width="1.5"/>
-      <text x="38" y="368" fill="#bc8cff" font-size="11.5" font-weight="700" letter-spacing="0.06em">LAYER 2 · IN-MEMORY BROKER (com.rotorex.kee.broker · LAUNCHAGENT AQUA)</text>
+      <text x="38" y="368" fill="#bc8cff" font-size="11.5" font-weight="700" letter-spacing="0.06em">LAYER 2 · KEE LOCAL BROKER (com.rotorex.kee.broker · LAUNCHAGENT AQUA)</text>
 
       <rect x="38" y="380" width="370" height="72" rx="8" fill="#211b36" stroke="#7553b5"/>
-      <text x="52" y="402" fill="#e6edf3" font-size="13" font-weight="700">mlock RAM Leases + OAuth2 Token Cache</text>
-      <text x="52" y="422" fill="#8b98ab" font-size="11.5">Pinned RAM (no swap, RLIMIT_CORE=0) · starts empty</text>
-      <text x="52" y="440" fill="#8b98ab" font-size="11.5">Per-profile leases + 1h cached Google access tokens</text>
+      <text x="52" y="402" fill="#e6edf3" font-size="13" font-weight="700">mlock RAM Leases (Focused Core)</text>
+      <text x="52" y="422" fill="#8b98ab" font-size="11.5">Starts empty · no swap · RLIMIT_CORE=0</text>
+      <text x="52" y="440" fill="#8b98ab" font-size="11.5">Knows NOTHING about Google, Linear, or Notion</text>
 
       <rect x="424" y="380" width="360" height="72" rx="8" fill="#211b36" stroke="#7553b5"/>
-      <text x="438" y="402" fill="#e6edf3" font-size="13" font-weight="700">Operator Unlock &amp; Auto-Wipe Triggers</text>
-      <text x="438" y="422" fill="#8b98ab" font-size="11.5" class="mono">kee broker unlock group:daily  |  kee ui</text>
-      <text x="438" y="440" fill="#8b98ab" font-size="11.5">Wipes RAM on TTL (4h), Mac sleep, screen lock, lock</text>
+      <text x="438" y="402" fill="#e6edf3" font-size="13" font-weight="700">Live Hot-Reloaded Settings (config.json)</text>
+      <text x="438" y="422" fill="#8b98ab" font-size="11.5" class="mono">ttl_seconds (1s..12h) · revoke_on_screen_lock</text>
+      <text x="438" y="440" fill="#8b98ab" font-size="11.5">Editable via kee broker config or svc setup TUI</text>
 
       <rect x="800" y="380" width="362" height="72" rx="8" fill="#211b36" stroke="#7553b5"/>
-      <text x="814" y="402" fill="#e6edf3" font-size="13" font-weight="700">Private Socket &amp; Curl Executor</text>
+      <text x="814" y="402" fill="#e6edf3" font-size="13" font-weight="700">Private Socket &amp; Audit</text>
       <text x="814" y="422" fill="#8b98ab" font-size="11.5" class="mono">~/.toolbelt/kee/run/broker.sock (0600, UID)</text>
-      <text x="814" y="440" fill="#8b98ab" font-size="11.5">Spawns /usr/bin/curl --config - (0 argv secrets)</text>
+      <text x="814" y="440" fill="#8b98ab" font-size="11.5">Auto-wipes on TTL, Mac sleep, screen lock, lock</text>
 
-      <!-- LAYER 1: METADATA & DECLARATIVE POLICIES -->
+      <!-- LAYER 1: METADATA -->
       <rect x="20" y="492" width="1160" height="106" rx="12" fill="#121c27" stroke="#2c4e75" stroke-width="1.5"/>
       <text x="38" y="516" fill="#58a6ff" font-size="11.5" font-weight="700" letter-spacing="0.06em">LAYER 1 · DECLARATIVE POLICIES (~/.toolbelt/kee/ · 0 SECRETS · HOT-RELOADED)</text>
 
-      <rect x="38" y="528" width="355" height="56" rx="8" fill="#182534" stroke="#376294"/>
-      <text x="52" y="550" fill="#e6edf3" font-size="12.5" font-weight="700" class="mono">access.json</text>
-      <text x="52" y="570" fill="#8b98ab" font-size="11.5">alias → entry_uuid + field (survives move/rename)</text>
+      <rect x="38" y="528" width="265" height="56" rx="8" fill="#182534" stroke="#376294"/>
+      <text x="52" y="550" fill="#e6edf3" font-size="12.5" font-weight="700" class="mono">config.json</text>
+      <text x="52" y="570" fill="#8b98ab" font-size="11.5">vault paths + broker TTL</text>
 
-      <rect x="411" y="528" width="415" height="56" rx="8" fill="#182534" stroke="#376294"/>
-      <text x="425" y="550" fill="#e6edf3" font-size="12.5" font-weight="700" class="mono">http-profiles.json (profiles + groups)</text>
-      <text x="425" y="570" fill="#8b98ab" font-size="11.5">hosts/methods/paths/inject/static_headers · 0 code edits</text>
+      <rect x="321" y="528" width="275" height="56" rx="8" fill="#182534" stroke="#376294"/>
+      <text x="335" y="550" fill="#e6edf3" font-size="12.5" font-weight="700" class="mono">access.json</text>
+      <text x="335" y="570" fill="#8b98ab" font-size="11.5">alias → entry_uuid + field</text>
 
-      <rect x="844" y="528" width="318" height="56" rx="8" fill="#182534" stroke="#376294"/>
-      <text x="858" y="550" fill="#e6edf3" font-size="12.5" font-weight="700" class="mono">audit.jsonl (0600)</text>
-      <text x="858" y="570" fill="#8b98ab" font-size="11.5">every call, unlock, denial · 0 secret values</text>
+      <rect x="614" y="528" width="275" height="56" rx="8" fill="#182534" stroke="#376294"/>
+      <text x="628" y="550" fill="#e6edf3" font-size="12.5" font-weight="700" class="mono">session- &amp; http-profiles</text>
+      <text x="628" y="570" fill="#8b98ab" font-size="11.5">SHA-256 svc + HTTP allowlists</text>
 
-      <!-- LAYER 0: ENCRYPTED VAULTS -->
+      <rect x="907" y="528" width="255" height="56" rx="8" fill="#182534" stroke="#376294"/>
+      <text x="921" y="550" fill="#e6edf3" font-size="12.5" font-weight="700" class="mono">audit.jsonl (0600)</text>
+      <text x="921" y="570" fill="#8b98ab" font-size="11.5">all events · 0 secret values</text>
+
+      <!-- LAYER 0: STORAGE -->
       <rect x="20" y="624" width="1160" height="118" rx="12" fill="#16141a" stroke="#5c3d46" stroke-width="1.5"/>
-      <text x="38" y="648" fill="#f85149" font-size="11.5" font-weight="700" letter-spacing="0.06em">LAYER 0 · COLD ENCRYPTED STORAGE ON DISK (KDBX4 ARGON2ID · SINGLE SOURCE OF TRUTH)</text>
+      <text x="38" y="648" fill="#f85149" font-size="11.5" font-weight="700" letter-spacing="0.06em">LAYER 0 · COLD ENCRYPTED STORAGE ON DISK (0 PLAINTEXT KEYS)</text>
 
-      <rect x="38" y="660" width="390" height="68" rx="8" fill="#24161a" stroke="#853944"/>
-      <text x="52" y="682" fill="#ff9490" font-size="13" font-weight="700">life.kdbx (Personal Vault — Isolated)</text>
-      <text x="52" y="702" fill="#8b98ab" font-size="11.5">Personal passwords &amp; kee add --scope life</text>
-      <text x="52" y="719" fill="#8b98ab" font-size="11.5">Unreachable by broker, HTTP proxy, or agents</text>
+      <rect x="38" y="660" width="330" height="68" rx="8" fill="#24161a" stroke="#853944"/>
+      <text x="52" y="682" fill="#ff9490" font-size="13" font-weight="700">life.kdbx (Personal — Isolated)</text>
+      <text x="52" y="702" fill="#8b98ab" font-size="11.5">Personal passwords &amp; kee add</text>
+      <text x="52" y="719" fill="#8b98ab" font-size="11.5">Never touched by broker or agents</text>
 
-      <rect x="448" y="660" width="714" height="68" rx="8" fill="#17241e" stroke="#2f7550"/>
-      <text x="462" y="682" fill="#3fb950" font-size="13" font-weight="700">TECH.kdbx (Unified Dev Vault — 100+ API Keys + Google OAuth Refresh Tokens)</text>
-      <text x="462" y="702" fill="#8b98ab" font-size="11.5">Syncs cleanly across Macs · kee oauth google saves refresh_token straight into _inbox</text>
-      <text x="462" y="719" fill="#8b98ab" font-size="11.5">Decrypted ONLY on explicit operator unlock · master password zeroized immediately</text>
+      <rect x="386" y="660" width="370" height="68" rx="8" fill="#17241e" stroke="#2f7550"/>
+      <text x="400" y="682" fill="#3fb950" font-size="13" font-weight="700">TECH.kdbx (Synced Dev Vault)</text>
+      <text x="400" y="702" fill="#8b98ab" font-size="11.5">Static API keys + Google DB master key</text>
+      <text x="400" y="719" fill="#8b98ab" font-size="11.5">Zero per-machine OAuth tokens inside</text>
 
-      <!-- VERTICAL FLOW ARROWS -->
+      <rect x="774" y="660" width="388" height="68" rx="8" fill="#14222c" stroke="#2d6a75"/>
+      <text x="788" y="682" fill="#39c5cf" font-size="13" font-weight="700">~/.agents/data/google.sqlite (Local Only)</text>
+      <text x="788" y="702" fill="#8b98ab" font-size="11.5">Per-machine Google OAuth tokens (not synced)</text>
+      <text x="788" y="719" fill="#8b98ab" font-size="11.5">AES-256-CBC + HMAC · key from TECH.kdbx</text>
+
+      <!-- ARROWS -->
       <line x1="220" y1="124" x2="220" y2="204" stroke="#3fb950" stroke-width="2" marker-end="url(#arr-green)"/>
       <line x1="610" y1="124" x2="610" y2="204" stroke="#e3a73b" stroke-width="2" marker-end="url(#arr-amber)"/>
       <line x1="980" y1="124" x2="980" y2="204" stroke="#bc8cff" stroke-width="2" marker-end="url(#arr-purple)"/>
@@ -267,245 +180,16 @@
       <line x1="220" y1="306" x2="220" y2="378" stroke="#3fb950" stroke-width="2" marker-end="url(#arr-green)"/>
       <line x1="610" y1="306" x2="610" y2="378" stroke="#e3a73b" stroke-width="2" marker-end="url(#arr-amber)"/>
 
-      <line x1="600" y1="454" x2="600" y2="526" stroke="#58a6ff" stroke-width="2" marker-end="url(#arr-blue)"/>
-      <line x1="800" y1="586" x2="800" y2="658" stroke="#3fb950" stroke-width="2" marker-end="url(#arr-green)"/>
+      <line x1="570" y1="454" x2="570" y2="526" stroke="#58a6ff" stroke-width="2" marker-end="url(#arr-blue)"/>
+      <line x1="570" y1="586" x2="570" y2="658" stroke="#3fb950" stroke-width="2" marker-end="url(#arr-green)"/>
     </svg>
     <div class="legend">
-      <span><i class="dot" style="background:var(--green)"></i>Daily group:daily (1 unlock / 4h)</span>
-      <span><i class="dot" style="background:var(--amber)"></i>High-risk infra (Touch ID per call)</span>
-      <span><i class="dot" style="background:var(--purple)"></i>Broker RAM + SSH/gh</span>
-      <span><i class="dot" style="background:var(--blue)"></i>Declarative JSON (hot-reloaded)</span>
-      <span><i class="dot" style="background:var(--red)"></i>Trust boundary &amp; isolated vaults</span>
-    </div>
-  </div>
-
-  <!-- =================================================================== -->
-  <!-- DIAGRAM 2: INTERACTIVE SEQUENCE DIAGRAMS                            -->
-  <!-- =================================================================== -->
-  <div class="sec-head">
-    <h2><span class="tag">02</span> End-to-End Call Sequences (Top → Bottom)</h2>
-    <div class="tabs">
-      <button class="tab active" onclick="showTab(0)">1. Morning Group Unlock</button>
-      <button class="tab" onclick="showTab(1)">2. Native Google OAuth2</button>
-      <button class="tab" onclick="showTab(2)">3. High-Risk Touch ID</button>
-      <button class="tab" onclick="showTab(3)">4. Zero-Code New API</button>
-    </div>
-  </div>
-
-  <!-- TAB 0: MORNING GROUP UNLOCK -->
-  <div class="panel active" id="panel-0">
-    <div class="diagram-card">
-      <svg viewBox="0 0 1200 470" xmlns="http://www.w3.org/2000/svg">
-        <defs>
-          <marker id="m0-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#3fb950"/></marker>
-          <marker id="m0-b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#58a6ff"/></marker>
-          <marker id="m0-p" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#bc8cff"/></marker>
-        </defs>
-
-        <!-- Lifelines -->
-        <rect x="30" y="18" width="160" height="44" rx="8" fill="#182534" stroke="#58a6ff"/>
-        <text x="110" y="45" text-anchor="middle" fill="#e6edf3" font-size="13" font-weight="700">Alex (Operator)</text>
-        <line x1="110" y1="62" x2="110" y2="448" stroke="#2f4364" stroke-dasharray="5 5"/>
-
-        <rect x="260" y="18" width="160" height="44" rx="8" fill="#182534" stroke="#39c5cf"/>
-        <text x="340" y="45" text-anchor="middle" fill="#e6edf3" font-size="13" font-weight="700">AI Agent</text>
-        <line x1="340" y1="62" x2="340" y2="448" stroke="#2f4364" stroke-dasharray="5 5"/>
-
-        <rect x="490" y="18" width="210" height="44" rx="8" fill="#211b36" stroke="#bc8cff"/>
-        <text x="595" y="45" text-anchor="middle" fill="#e6edf3" font-size="13" font-weight="700">kee broker (RAM)</text>
-        <line x1="595" y1="62" x2="595" y2="448" stroke="#533d82" stroke-dasharray="5 5"/>
-
-        <rect x="770" y="18" width="170" height="44" rx="8" fill="#17241e" stroke="#3fb950"/>
-        <text x="855" y="45" text-anchor="middle" fill="#e6edf3" font-size="13" font-weight="700">TECH.kdbx</text>
-        <line x1="855" y1="62" x2="855" y2="448" stroke="#2f7550" stroke-dasharray="5 5"/>
-
-        <rect x="1000" y="18" width="170" height="44" rx="8" fill="#182534" stroke="#3c5a8a"/>
-        <text x="1085" y="45" text-anchor="middle" fill="#e6edf3" font-size="13" font-weight="700">Linear / Todoist</text>
-        <line x1="1085" y1="62" x2="1085" y2="448" stroke="#2f4364" stroke-dasharray="5 5"/>
-
-        <!-- Step 1 -->
-        <line x1="110" y1="104" x2="587" y2="104" stroke="#58a6ff" stroke-width="2" marker-end="url(#m0-b)"/>
-        <text x="126" y="96" fill="#58a6ff" font-size="12" class="mono">1. kee broker unlock group:daily  (or press [a] in kee ui)</text>
-
-        <!-- Step 2 -->
-        <line x1="595" y1="150" x2="847" y2="150" stroke="#3fb950" stroke-width="2" marker-end="url(#m0-g)"/>
-        <text x="610" y="142" fill="#3fb950" font-size="12">2. 1 single Argon2id decrypt (union of aliases)</text>
-
-        <!-- Step 3 -->
-        <line x1="855" y1="194" x2="603" y2="194" stroke="#3fb950" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#m0-g)"/>
-        <text x="610" y="186" fill="#8b98ab" font-size="12">3. Pin mlock leases for linear, todoist, notion, google-*</text>
-
-        <!-- Note -->
-        <rect x="465" y="212" width="260" height="30" rx="6" fill="#122119" stroke="#2e7d45"/>
-        <text x="595" y="231" text-anchor="middle" fill="#3fb950" font-size="11.5">Master password zeroized · TTL 4h</text>
-
-        <!-- Step 4 -->
-        <line x1="340" y1="280" x2="587" y2="280" stroke="#bc8cff" stroke-width="2" marker-end="url(#m0-p)"/>
-        <text x="354" y="272" fill="#bc8cff" font-size="12" class="mono">4. kee http call linear POST /graphql --body -</text>
-
-        <!-- Step 5 -->
-        <line x1="595" y1="326" x2="1077" y2="326" stroke="#3fb950" stroke-width="2" marker-end="url(#m0-g)"/>
-        <text x="610" y="318" fill="#3fb950" font-size="12">5. Validate allowlist → curl --config - (Authorization injected in pipe)</text>
-
-        <!-- Step 6 -->
-        <line x1="1085" y1="372" x2="603" y2="372" stroke="#58a6ff" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#m0-b)"/>
-        <text x="610" y="364" fill="#8b98ab" font-size="12">6. Raw HTTPS response → scrub any echoed tokens ([REDACTED_BY_KEE])</text>
-
-        <!-- Step 7 -->
-        <line x1="595" y1="418" x2="348" y2="418" stroke="#3fb950" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#m0-g)"/>
-        <text x="356" y="410" fill="#3fb950" font-size="12">7. Clean JSON returned to agent (0 keys exposed)</text>
-      </svg>
-    </div>
-  </div>
-
-  <!-- TAB 1: NATIVE GOOGLE OAUTH2 -->
-  <div class="panel" id="panel-1">
-    <div class="diagram-card">
-      <svg viewBox="0 0 1200 470" xmlns="http://www.w3.org/2000/svg">
-        <defs>
-          <marker id="m1-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#3fb950"/></marker>
-          <marker id="m1-b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#58a6ff"/></marker>
-          <marker id="m1-c" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#39c5cf"/></marker>
-        </defs>
-
-        <rect x="30" y="18" width="170" height="44" rx="8" fill="#182534" stroke="#39c5cf"/>
-        <text x="115" y="45" text-anchor="middle" fill="#e6edf3" font-size="13" font-weight="700">AI Agent</text>
-        <line x1="115" y1="62" x2="115" y2="448" stroke="#2f4364" stroke-dasharray="5 5"/>
-
-        <rect x="290" y="18" width="230" height="44" rx="8" fill="#211b36" stroke="#bc8cff"/>
-        <text x="405" y="45" text-anchor="middle" fill="#e6edf3" font-size="13" font-weight="700">kee broker (OAuth2 RAM)</text>
-        <line x1="405" y1="62" x2="405" y2="448" stroke="#533d82" stroke-dasharray="5 5"/>
-
-        <rect x="615" y="18" width="220" height="44" rx="8" fill="#182534" stroke="#58a6ff"/>
-        <text x="725" y="45" text-anchor="middle" fill="#e6edf3" font-size="13" font-weight="700">oauth2.googleapis.com</text>
-        <line x1="725" y1="62" x2="725" y2="448" stroke="#2f4364" stroke-dasharray="5 5"/>
-
-        <rect x="930" y="18" width="235" height="44" rx="8" fill="#17241e" stroke="#3fb950"/>
-        <text x="1047" y="45" text-anchor="middle" fill="#e6edf3" font-size="13" font-weight="700">Gmail / Calendar / Drive</text>
-        <line x1="1047" y1="62" x2="1047" y2="448" stroke="#2f7550" stroke-dasharray="5 5"/>
-
-        <!-- Call 1 -->
-        <line x1="115" y1="106" x2="397" y2="106" stroke="#39c5cf" stroke-width="2" marker-end="url(#m1-c)"/>
-        <text x="128" y="98" fill="#39c5cf" font-size="12" class="mono">1. kee http call google-main GET /gmail/v1/...</text>
-
-        <line x1="405" y1="154" x2="717" y2="154" stroke="#58a6ff" stroke-width="2" marker-end="url(#m1-b)"/>
-        <text x="420" y="146" fill="#58a6ff" font-size="12">2. Cache miss → POST /token (refresh_token from mlock RAM)</text>
-
-        <line x1="725" y1="198" x2="413" y2="198" stroke="#58a6ff" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#m1-b)"/>
-        <text x="420" y="190" fill="#8b98ab" font-size="12">3. Short-lived access_token (1h) cached in RAM only</text>
-
-        <line x1="405" y1="246" x2="1039" y2="246" stroke="#3fb950" stroke-width="2" marker-end="url(#m1-g)"/>
-        <text x="420" y="238" fill="#3fb950" font-size="12">4. GET with Bearer access_token (never leaves broker)</text>
-
-        <line x1="1047" y1="292" x2="123" y2="292" stroke="#3fb950" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#m1-g)"/>
-        <text x="420" y="284" fill="#8b98ab" font-size="12">5. Response scrubbed of client_secret + refresh_token + access_token</text>
-
-        <!-- Call 2 -->
-        <line x1="115" y1="354" x2="397" y2="354" stroke="#39c5cf" stroke-width="2" marker-end="url(#m1-c)"/>
-        <text x="128" y="346" fill="#39c5cf" font-size="12" class="mono">6. 2nd call: --out ./report.pdf (RAM cache hit)</text>
-
-        <line x1="405" y1="402" x2="1039" y2="402" stroke="#3fb950" stroke-width="2" marker-end="url(#m1-g)"/>
-        <text x="420" y="394" fill="#3fb950" font-size="12">7. Reuses RAM access_token · writes bytes to disk + JSON receipt</text>
-
-        <rect x="260" y="422" width="290" height="24" rx="5" fill="#2c1418" stroke="#f85149"/>
-        <text x="405" y="438" text-anchor="middle" fill="#ff9490" font-size="11">broker lock / Mac sleep wipes RAM OAuth cache</text>
-      </svg>
-    </div>
-  </div>
-
-  <!-- TAB 2: HIGH-RISK INFRA -->
-  <div class="panel" id="panel-2">
-    <div class="diagram-card">
-      <svg viewBox="0 0 1200 420" xmlns="http://www.w3.org/2000/svg">
-        <defs>
-          <marker id="m2-a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#e3a73b"/></marker>
-          <marker id="m2-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#3fb950"/></marker>
-          <marker id="m2-r" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#f85149"/></marker>
-        </defs>
-
-        <rect x="30" y="18" width="170" height="44" rx="8" fill="#182534" stroke="#39c5cf"/>
-        <text x="115" y="45" text-anchor="middle" fill="#e6edf3" font-size="13" font-weight="700">AI Agent</text>
-        <line x1="115" y1="62" x2="115" y2="400" stroke="#2f4364" stroke-dasharray="5 5"/>
-
-        <rect x="300" y="18" width="220" height="44" rx="8" fill="#241b11" stroke="#e3a73b"/>
-        <text x="410" y="45" text-anchor="middle" fill="#e6edf3" font-size="13" font-weight="700">kee broker (Policy Gate)</text>
-        <line x1="410" y1="62" x2="410" y2="400" stroke="#a6741e" stroke-dasharray="5 5"/>
-
-        <rect x="630" y="18" width="210" height="44" rx="8" fill="#182534" stroke="#58a6ff"/>
-        <text x="735" y="45" text-anchor="middle" fill="#e6edf3" font-size="13" font-weight="700">macOS Touch ID</text>
-        <line x1="735" y1="62" x2="735" y2="400" stroke="#2f4364" stroke-dasharray="5 5"/>
-
-        <rect x="940" y="18" width="225" height="44" rx="8" fill="#17241e" stroke="#3fb950"/>
-        <text x="1052" y="45" text-anchor="middle" fill="#e6edf3" font-size="13" font-weight="700">Porkbun / Cloudflare</text>
-        <line x1="1052" y1="62" x2="1052" y2="400" stroke="#2f7550" stroke-dasharray="5 5"/>
-
-        <line x1="115" y1="106" x2="402" y2="106" stroke="#e3a73b" stroke-width="2" marker-end="url(#m2-a)"/>
-        <text x="128" y="98" fill="#e3a73b" font-size="12" class="mono">1. kee http call porkbun POST /api/json/v3/dns/create/...</text>
-
-        <rect x="255" y="124" width="310" height="28" rx="6" fill="#2c1418" stroke="#f85149"/>
-        <text x="410" y="142" text-anchor="middle" fill="#ff9490" font-size="11.5">Off-host / traversal / bad method → DENIED</text>
-
-        <line x1="410" y1="194" x2="727" y2="194" stroke="#e3a73b" stroke-width="2" marker-end="url(#m2-a)"/>
-        <text x="424" y="186" fill="#e3a73b" font-size="12">2. require_approval = per_request → LocalAuthentication prompt</text>
-
-        <line x1="735" y1="240" x2="418" y2="240" stroke="#3fb950" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#m2-g)"/>
-        <text x="424" y="232" fill="#3fb950" font-size="12">3. Alex approves exact method + URL with Touch ID</text>
-
-        <line x1="410" y1="292" x2="1044" y2="292" stroke="#3fb950" stroke-width="2" marker-end="url(#m2-g)"/>
-        <text x="424" y="284" fill="#3fb950" font-size="12">4. Merge apikey + secretapikey into JSON body via curl stdin</text>
-
-        <line x1="1052" y1="348" x2="123" y2="348" stroke="#3fb950" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#m2-g)"/>
-        <text x="424" y="340" fill="#8b98ab" font-size="12">5. Scrubbed JSON result + immutable audit.jsonl entry</text>
-      </svg>
-    </div>
-  </div>
-
-  <!-- TAB 3: ZERO-CODE NEW API -->
-  <div class="panel" id="panel-3">
-    <div class="diagram-card">
-      <svg viewBox="0 0 1200 360" xmlns="http://www.w3.org/2000/svg">
-        <defs>
-          <marker id="m3-b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#58a6ff"/></marker>
-          <marker id="m3-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#3fb950"/></marker>
-        </defs>
-
-        <rect x="30" y="36" width="250" height="120" rx="10" fill="#17241e" stroke="#3fb950" stroke-width="1.5"/>
-        <text x="48" y="64" fill="#3fb950" font-size="13" font-weight="700">Step 1 · Bind Secret (UUID)</text>
-        <text x="48" y="88" fill="#e6edf3" font-size="11.5" class="mono">kee match --scope tech</text>
-        <text x="48" y="108" fill="#8b98ab" font-size="11.5">or kee oauth google ...</text>
-        <text x="48" y="132" fill="#8b98ab" font-size="11.5">Survives moves &amp; renames</text>
-
-        <line x1="282" y1="96" x2="342" y2="96" stroke="#58a6ff" stroke-width="2" marker-end="url(#m3-b)"/>
-
-        <rect x="350" y="36" width="440" height="120" rx="10" fill="#182534" stroke="#58a6ff" stroke-width="1.5"/>
-        <text x="368" y="64" fill="#58a6ff" font-size="13" font-weight="700">Step 2 · Add JSON Entry (Zero Code Changes)</text>
-        <text x="368" y="88" fill="#e6edf3" font-size="11.5" class="mono">~/.toolbelt/kee/http-profiles.json</text>
-        <text x="368" y="108" fill="#8b98ab" font-size="11.5">Set allowed_hosts, allowed_methods, allowed_path_prefixes,</text>
-        <text x="368" y="132" fill="#8b98ab" font-size="11.5">inject, and optional group membership (group:daily)</text>
-
-        <line x1="792" y1="96" x2="852" y2="96" stroke="#3fb950" stroke-width="2" marker-end="url(#m3-g)"/>
-
-        <rect x="860" y="36" width="310" height="120" rx="10" fill="#211b36" stroke="#bc8cff" stroke-width="1.5"/>
-        <text x="878" y="64" fill="#bc8cff" font-size="13" font-weight="700">Step 3 · Instant Hot-Reload</text>
-        <text x="878" y="88" fill="#e6edf3" font-size="11.5">No Rust compile · No broker restart</text>
-        <text x="878" y="108" fill="#8b98ab" font-size="11.5">Broker reloads JSON on next call</text>
-        <text x="878" y="132" fill="#3fb950" font-size="11.5">Any agent can call it immediately</text>
-
-        <rect x="30" y="200" width="1140" height="128" rx="10" fill="#111824" stroke="#2c4e75"/>
-        <text x="50" y="226" fill="#39c5cf" font-size="12.5" font-weight="700">ROADMAP NOTE · PROTECTED MODE (DEFERRED IN v0.5.0 → docs/roadmap.md)</text>
-        <text x="50" y="252" fill="#e6edf3" font-size="12">Currently running in --user-mode (~/.toolbelt/kee, 4h TTL, Aqua sleep/lock auto-wipe) for frictionless policy iteration.</text>
-        <text x="50" y="276" fill="#8b98ab" font-size="12">Later, switching to Protected Mode moves http-profiles.json + access.json under root-owned /Library/Application Support/Kee</text>
-        <text x="50" y="298" fill="#8b98ab" font-size="12">so same-UID local agents cannot modify allowed_hosts without explicit sudo approval (kee admin install).</text>
-      </svg>
+      <span><i class="dot" style="background:var(--green)"></i>Daily workspace (svc + TECH.kdbx)</span>
+      <span><i class="dot" style="background:var(--cyan)"></i>Per-machine encrypted Google DB (~/.agents/data)</span>
+      <span><i class="dot" style="background:var(--amber)"></i>High-risk infra APIs (kee http + Touch ID)</span>
+      <span><i class="dot" style="background:var(--purple)"></i>Kee RAM broker + config.json hot-reload</span>
     </div>
   </div>
 </div>
-
-<script>
-function showTab(idx) {
-  document.querySelectorAll('.tab').forEach((b, i) => b.classList.toggle('active', i === idx));
-  document.querySelectorAll('.panel').forEach((p, i) => p.classList.toggle('active', i === idx));
-}
-</script>
 </body>
 </html>

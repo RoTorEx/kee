@@ -23,19 +23,14 @@ Each profile in `http-profiles.json` defines an explicit capability boundary:
   - `json_body`: parses the caller's JSON object body and inserts credential
     fields (e.g., Porkbun `apikey` and `secretapikey`),
   - `basic_auth`: injects `Authorization: Basic ...`,
-  - `query`: appends a URL-encoded query parameter,
-  - `oauth2_bearer`: exchanges a bound `client_id` + `client_secret` +
-    `refresh_token` for a short-lived Bearer `access_token` cached strictly in
-    RAM (auto-wiped on broker lock/expiry/screen-lock) and scrubs all three
-    secret forms from responses.
+  - `query`: appends a URL-encoded query parameter.
 - `static_headers` (optional): default request headers added automatically
-  unless overridden by the caller (e.g., `Notion-Version: 2022-06-28` or
-  `Content-Type: application/json`).
+  unless overridden by the caller (e.g., `Content-Type: application/json`).
 - `require_approval`: `session` (uses an active broker lease) or `per_request`
   (requires fresh macOS Touch ID / companion authentication per call).
 - `groups` (optional top-level map): bundles multiple HTTP profiles under a
-  single name (e.g. `group:daily`) so one password entry in `kee broker unlock
-  group:daily` or `kee ui` decrypts `TECH.kdbx` once and activates all member
+  single name (e.g. `group:infra`) so one password entry in `kee broker unlock
+  group:infra` or `kee ui` decrypts `TECH.kdbx` once and activates all member
   leases simultaneously.
 
 Adding new services, hosts, or endpoints never requires recompiling Kee: edit
@@ -43,20 +38,14 @@ Adding new services, hosts, or endpoints never requires recompiling Kee: edit
 and the running broker hot-reloads the updated policy before the next call.
 
 Use `kee http init-template PROVIDER --name NAME --alias ALIAS` for starter
-profiles (`cloudflare`, `cloudflare-write`, `porkbun`, `hetzner`, `github`,
-`linear`, `todoist`, `notion`, `google`, `google-readonly`, `openrouter`),
-`kee http group-set NAME --profiles P1,P2` to bundle them, and
-`kee http list [--json]` / `kee http group-list [--json]` to inspect them
-without unlocking any vault.
+infrastructure profiles (`cloudflare`, `cloudflare-write`, `porkbun`,
+`hetzner`, `github`, `openrouter`), `kee http group-set NAME --profiles P1,P2`
+to bundle them, and `kee http list [--json]` / `kee http group-list [--json]`
+to inspect them without unlocking any vault.
 
 `kee http call` supports `--body -` (read raw bytes from stdin),
 `--body-file PATH` (upload file bytes), and `--out PATH` (write raw response
 bytes to disk and print a JSON receipt to stdout).
-
-For Google accounts (Gmail, Calendar, Drive), run `kee oauth google --alias
-google-main --profile google-main` to perform a loopback PKCE browser login
-and save the `refresh_token` directly into `TECH.kdbx` with an automatic UUID
-binding and HTTP profile.
 
 ## Response scrubbing and audit
 

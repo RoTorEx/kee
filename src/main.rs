@@ -17,7 +17,7 @@ use kee::{
     audit::{self, Attempt},
     broker,
     config::{self, Config, Scope},
-    http_proxy, mappings, oauth, read, transfer, ui, vault,
+    http_proxy, mappings, read, transfer, ui, vault,
 };
 use std::{
     ffi::OsString,
@@ -63,10 +63,9 @@ enum Commands {
         /// Use current user's Kee home (~/.toolbelt/kee) instead of root-owned /Library
         #[arg(long)]
         user_mode: bool,
-        /// Default lease lifetime for an embedded broker, in seconds
-        #[arg(long, default_value_t = broker::DEFAULT_TTL_SECONDS,
-              value_parser = clap::value_parser!(u64).range(1..=broker::MAX_TTL_SECONDS))]
-        ttl_seconds: u64,
+        /// Optional lease lifetime override for an embedded broker, in seconds (defaults to config.json)
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=broker::MAX_TTL_SECONDS))]
+        ttl_seconds: Option<u64>,
     },
     /// Show which credential aliases are bound to outputs and session recipients
     Mappings {
@@ -125,10 +124,9 @@ enum Commands {
         /// Run using the current user's Kee home (~/.toolbelt/kee) instead of root-owned /Library
         #[arg(long)]
         user_mode: bool,
-        /// Default lease lifetime after approval, in seconds
-        #[arg(long, default_value_t = broker::DEFAULT_TTL_SECONDS,
-              value_parser = clap::value_parser!(u64).range(1..=broker::MAX_TTL_SECONDS))]
-        ttl_seconds: u64,
+        /// Optional lease lifetime override, in seconds (defaults to config.json broker.ttl_seconds)
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=broker::MAX_TTL_SECONDS))]
+        ttl_seconds: Option<u64>,
         /// Serve without an interactive console (for launchd or TUI attachment)
         #[arg(long)]
         headless: bool,
@@ -159,11 +157,6 @@ enum Commands {
         #[command(subcommand)]
         action: HttpAction,
     },
-    /// Run a local browser OAuth2 login and store the refresh token directly in TECH.kdbx
-    Oauth {
-        #[command(subcommand)]
-        action: OauthAction,
-    },
     /// Inspect protected installation, approve binaries, and generate install/launchd setup
     #[cfg(target_os = "macos")]
     Admin {
@@ -172,7 +165,7 @@ enum Commands {
     },
     /// Deliver named secrets to one command, without printing values
     Read {
-        #[arg(value_name = "NAME", num_args = 1..=8, required_unless_present = "list", conflicts_with = "list")]
+        #[arg(value_name = "NAME", num_args = 1..=8, required_unless_present_any = ["list", "browse"], conflicts_with_all = ["list", "browse"])]
         names: Vec<String>,
         /// Explicit metadata-only alias map
         #[arg(long)]
@@ -180,11 +173,14 @@ enum Commands {
         /// List configured names and descriptions without unlocking a database
         #[arg(long)]
         list: bool,
+        /// Unlock once to list vault entry titles, UUIDs, field names and attachment names (0 secret values)
+        #[arg(long, conflicts_with_all = ["list", "identify", "details"])]
+        browse: bool,
         /// Show where each listed alias reads from and delivers its value
         #[arg(long, requires = "list")]
         details: bool,
-        /// Emit the metadata-only catalog as JSON
-        #[arg(long, requires = "list", conflicts_with = "details")]
+        /// Emit metadata as JSON (with --list or --browse)
+        #[arg(long, conflicts_with = "details")]
         json: bool,
         /// Print only the selected entry UUID for a stable catalog binding
         #[arg(long, conflicts_with = "list")]
@@ -358,6 +354,22 @@ enum BrokerAction {
         #[arg(long)]
         password_stdin: bool,
     },
+    /// Show or update broker settings in config.json (hot-reloaded by running broker)
+    Config {
+        /// Default lease lifetime in seconds (1..=43200, e.g. 14400 = 4h)
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=broker::MAX_TTL_SECONDS))]
+        ttl_seconds: Option<u64>,
+        /// Auto-wipe RAM leases on macOS sleep or screen lock
+        #[arg(long)]
+        revoke_on_screen_lock: Option<bool>,
+        /// Require Touch ID on per_request HTTP profiles
+        #[arg(long)]
+        touch_id: Option<bool>,
+        #[arg(long)]
+        policy_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Lock one active lease (e.g. http:cloudflare) or all leases on a running broker
     Lock {
         #[arg(long)]
@@ -365,45 +377,6 @@ enum BrokerAction {
         /// Specific lease key (`service:<name>` or `http:<name>`); omit to lock all
         #[arg(long)]
         key: Option<String>,
-    },
-}
-
-#[derive(Subcommand)]
-enum OauthAction {
-    /// Authorize a Google account (Gmail/Calendar/Drive) via loopback PKCE and save its refresh token in TECH.kdbx
-    Google {
-        /// Alias name to bind in access.json (e.g. google-personal)
-        #[arg(long)]
-        alias: String,
-        /// Optional HTTP profile name to create in http-profiles.json (e.g. google-personal)
-        #[arg(long)]
-        profile: Option<String>,
-        /// Services to request (comma-separated or repeatable: gmail, calendar, drive)
-        #[arg(long = "services", value_delimiter = ',')]
-        services: Vec<String>,
-        /// Request read-only Google scopes and generate a GET-only HTTP profile
-        #[arg(long)]
-        readonly: bool,
-        /// Print the consent URL instead of opening the browser automatically
-        #[arg(long)]
-        no_browser: bool,
-        /// Access catalog alias for the Google OAuth desktop client_id
-        #[arg(long, default_value = "google-client-id")]
-        client_id_alias: String,
-        /// Access catalog alias for the Google OAuth desktop client_secret
-        #[arg(long, default_value = "google-client-secret")]
-        client_secret_alias: String,
-        /// Custom KeePass entry title (defaults to `Google OAuth · <email>`)
-        #[arg(long)]
-        title: Option<String>,
-        /// Replace an existing alias binding in access.json
-        #[arg(long)]
-        replace: bool,
-        /// Explicit private-stdin password automation
-        #[arg(long)]
-        password_stdin: bool,
-        #[arg(long)]
-        policy_dir: Option<PathBuf>,
     },
 }
 
@@ -425,7 +398,7 @@ enum HttpAction {
     },
     /// Create or update an HTTP profile group (unlocks all member profiles with 1 password)
     GroupSet {
-        /// Group name (e.g. daily)
+        /// Group name (e.g. infra)
         name: String,
         /// Member HTTP profile names (comma-separated or repeatable)
         #[arg(long = "profiles", value_delimiter = ',', required = true)]
@@ -436,25 +409,19 @@ enum HttpAction {
         #[arg(long)]
         policy_dir: Option<PathBuf>,
     },
-    /// Create a starter HTTP profile from a built-in provider template
+    /// Create a starter HTTP profile from a built-in infrastructure template
     InitTemplate {
-        /// Provider: cloudflare, cloudflare-write, porkbun, hetzner, github, linear, todoist, notion, google, google-readonly, openrouter
+        /// Provider: cloudflare, cloudflare-write, porkbun, hetzner, github, openrouter
         provider: String,
         /// Profile name to save in http-profiles.json
         #[arg(long)]
         name: String,
-        /// Primary credential alias in access.json (refresh_token alias for google templates)
+        /// Primary credential alias in access.json
         #[arg(long)]
         alias: String,
         /// Secondary alias (required for porkbun secret API key)
         #[arg(long)]
         second_alias: Option<String>,
-        /// OAuth2 client_id alias (for google / google-readonly templates; defaults to google-client-id)
-        #[arg(long)]
-        client_id_alias: Option<String>,
-        /// OAuth2 client_secret alias (for google / google-readonly templates; defaults to google-client-secret)
-        #[arg(long)]
-        client_secret_alias: Option<String>,
         #[arg(long)]
         policy_dir: Option<PathBuf>,
     },
@@ -627,7 +594,7 @@ fn run() -> Result<()> {
         if io::IsTerminal::is_terminal(&io::stdin()) && io::IsTerminal::is_terminal(&io::stderr()) {
             #[cfg(target_os = "macos")]
             {
-                return kee::tui::run(None, None, false, broker::DEFAULT_TTL_SECONDS);
+                return kee::tui::run(None, None, false, None);
             }
         }
         use clap::CommandFactory;
@@ -713,13 +680,19 @@ fn run() -> Result<()> {
                         snap.socket_path
                     );
                     println!(
-                        "  Desktop: {} · Touch ID: {} · Active leases: {} · Pending: {}",
+                        "  Desktop: {} · Touch ID: {} · TTL: {}s · Screen-lock wipe: {} · Active leases: {} · Pending: {}",
                         if snap.desktop_active {
                             "active"
                         } else {
                             "locked"
                         },
                         if snap.touch_id_available { "yes" } else { "no" },
+                        snap.ttl_seconds,
+                        if snap.revoke_on_screen_lock {
+                            "on"
+                        } else {
+                            "off"
+                        },
                         snap.leases.len(),
                         snap.pending.len()
                     );
@@ -756,6 +729,58 @@ fn run() -> Result<()> {
                 let password = read::prompt(password_stdin)?;
                 let unlocked = broker::client_approve(&path, kind, name, &password, ttl_override)?;
                 println!("Unlocked {unlocked}");
+            }
+            Some(BrokerAction::Config {
+                ttl_seconds: new_ttl,
+                revoke_on_screen_lock,
+                touch_id,
+                policy_dir: cfg_dir,
+                json,
+            }) => {
+                let dir = match cfg_dir.or(policy_dir) {
+                    Some(p) => p,
+                    None => config::state_dir()?,
+                };
+                let mut settings = config::BrokerSettings::load_from(&dir)?;
+                let mut changed = false;
+                if let Some(secs) = new_ttl {
+                    settings.ttl_seconds = secs;
+                    changed = true;
+                }
+                if let Some(flag) = revoke_on_screen_lock {
+                    settings.revoke_on_screen_lock = flag;
+                    changed = true;
+                }
+                if let Some(flag) = touch_id {
+                    settings.touch_id_for_per_request = flag;
+                    changed = true;
+                }
+                if changed {
+                    settings.save_to(&dir)?;
+                }
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&settings)?);
+                } else {
+                    println!("Kee broker settings ({}/config.json):", dir.display());
+                    println!(
+                        "  ttl_seconds              · {} ({:.1}h)",
+                        settings.ttl_seconds,
+                        settings.ttl_seconds as f64 / 3600.0
+                    );
+                    println!(
+                        "  revoke_on_screen_lock    · {}",
+                        settings.revoke_on_screen_lock
+                    );
+                    println!(
+                        "  touch_id_for_per_request · {}",
+                        settings.touch_id_for_per_request
+                    );
+                    if changed {
+                        println!(
+                            "Saved. Running broker picks up changes automatically on next unlock."
+                        );
+                    }
+                }
             }
             Some(BrokerAction::Lock { socket: s, key }) => {
                 let path = match s.or(socket) {
@@ -794,33 +819,6 @@ fn run() -> Result<()> {
             )?;
             std::process::exit(code);
         }
-        Commands::Oauth { action } => match action {
-            OauthAction::Google {
-                alias,
-                profile,
-                services,
-                readonly,
-                no_browser,
-                client_id_alias,
-                client_secret_alias,
-                title,
-                replace,
-                password_stdin,
-                policy_dir,
-            } => oauth::run_google_oauth(oauth::GoogleOAuthOpts {
-                alias,
-                profile,
-                services,
-                readonly,
-                no_browser,
-                client_id_alias,
-                client_secret_alias,
-                title,
-                replace,
-                password_stdin,
-                policy_dir,
-            })?,
-        },
         Commands::Http { action } => match action {
             HttpAction::List { policy_dir, json } => {
                 let dir = match policy_dir {
@@ -911,21 +909,14 @@ fn run() -> Result<()> {
                 name,
                 alias,
                 second_alias,
-                client_id_alias,
-                client_secret_alias,
                 policy_dir,
             } => {
                 let dir = match policy_dir {
                     Some(p) => p,
                     None => config::state_dir()?,
                 };
-                let profile = http_proxy::template_profile_opts(
-                    &provider,
-                    &alias,
-                    second_alias.as_deref(),
-                    client_id_alias.as_deref(),
-                    client_secret_alias.as_deref(),
-                )?;
+                let profile =
+                    http_proxy::template_profile(&provider, &alias, second_alias.as_deref())?;
                 let path = http_proxy::save_profile(&dir, &name, profile)?;
                 println!(
                     "Saved HTTP profile '{name}' ({provider}) to {}",
@@ -1099,6 +1090,7 @@ fn run() -> Result<()> {
             names,
             catalog,
             list,
+            browse,
             details,
             json,
             identify,
@@ -1108,6 +1100,36 @@ fn run() -> Result<()> {
             command,
         } => {
             read::disable_core_dumps()?;
+            if browse {
+                ensure!(
+                    command.is_empty(),
+                    "--browse does not accept a consumer command"
+                );
+                let cfg = Config::load(required_scope()?)?;
+                cfg.validate_vault()?;
+                let password = read::prompt(password_stdin)?;
+                let overview = read::vault_overview(&cfg, &password)?;
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "database": cfg.database.display().to_string(),
+                            "entries": overview.entries,
+                        }))?
+                    );
+                } else {
+                    for entry in &overview.entries {
+                        println!(
+                            "{}\t{}\tfields=[{}]\tattachments=[{}]",
+                            entry.uuid,
+                            entry.path,
+                            entry.fields.join(","),
+                            entry.attachments.join(",")
+                        );
+                    }
+                }
+                return Ok(());
+            }
             let loaded = (|| -> Result<_> {
                 if let Some(scope) = scope {
                     let config = Config::load(scope)?;

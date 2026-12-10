@@ -5,7 +5,6 @@ pub mod config;
 pub mod http_proxy;
 pub mod input;
 pub mod mappings;
-pub mod oauth;
 pub mod read;
 #[cfg(target_os = "macos")]
 pub mod session;

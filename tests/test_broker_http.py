@@ -261,18 +261,16 @@ class BrokerAndHttpTests(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
 
-    def test_group_unlock_oauth2_refresh_stdin_body_and_binary_out(self):
-        with tempfile.TemporaryDirectory(prefix="kee-v050-e2e-", dir="/private/tmp") as tmp:
+    def test_broker_config_browse_group_unlock_stdin_body_and_binary_out(self):
+        with tempfile.TemporaryDirectory(prefix="kee-v051-e2e-", dir="/private/tmp") as tmp:
             root = Path(tmp)
             home = root / "kee-home"
             home.mkdir(mode=0o700)
             vault = root / "tech.kdbx"
             master = f"master-{secrets.token_hex(12)}"
-            lin_key = f"lin_api_{secrets.token_hex(10)}"
-            cid = f"client-{secrets.token_hex(6)}.apps.googleusercontent.com"
-            csec = f"GOCSPX-{secrets.token_hex(10)}"
-            rtok = f"1//0g-{secrets.token_hex(12)}"
-            binary_blob = b"\x89PNG\r\n\x1a\nFAKE_DRIVE_FILE\x00\xff"
+            api_key_a = f"key_a_{secrets.token_hex(10)}"
+            api_key_b = f"key_b_{secrets.token_hex(10)}"
+            binary_blob = b"\x89PNG\r\n\x1a\nFAKE_BINARY_BODY\x00\xff"
 
             subprocess.run(
                 ["/Applications/KeePassXC.app/Contents/MacOS/keepassxc-cli", "db-create", "-p", str(vault)],
@@ -280,12 +278,7 @@ class BrokerAndHttpTests(unittest.TestCase):
                 capture_output=True,
                 check=True,
             )
-            for entry_name, secret_val in [
-                ("linear", lin_key),
-                ("google-cid", cid),
-                ("google-csec", csec),
-                ("google-rtok", rtok),
-            ]:
+            for entry_name, secret_val in [("svc-a", api_key_a), ("svc-b", api_key_b)]:
                 subprocess.run(
                     ["/Applications/KeePassXC.app/Contents/MacOS/keepassxc-cli", "add", "-p", str(vault), entry_name],
                     input=f"{master}\n{secret_val}\n".encode(),
@@ -294,36 +287,30 @@ class BrokerAndHttpTests(unittest.TestCase):
                 )
 
             run_kee(home, "config", "--scope", "tech", "--database", str(vault))
-            seed = root / "seed.json"
-            seed.write_text(json.dumps({
-                "version": 1,
-                "database": str(vault),
-                "secrets": {
-                    "l": {"entry": "linear", "field": "Password", "env": "LIN", "description": "l"},
-                    "cid": {"entry": "google-cid", "field": "Password", "env": "CID", "description": "cid"},
-                    "csec": {"entry": "google-csec", "field": "Password", "env": "CSEC", "description": "csec"},
-                    "rtok": {"entry": "google-rtok", "field": "Password", "env": "RTOK", "description": "rtok"},
-                },
-            }))
             pw_in = f"{master}\n".encode()
-            uuids = {}
-            for k in ["l", "cid", "csec", "rtok"]:
-                uuids[k] = run_kee(
-                    home, "read", "--catalog", str(seed), k, "--identify", "--password-stdin",
-                    input_bytes=pw_in,
-                ).stdout.decode().strip()
 
-            run_kee(home, "match", "linear-key", "--scope", "tech", "--entry-uuid", uuids["l"], "--field", "Password", "--env", "LINEAR_API_KEY", "--password-stdin", input_bytes=pw_in)
-            run_kee(home, "match", "google-client-id", "--scope", "tech", "--entry-uuid", uuids["cid"], "--field", "Password", "--env", "GOOGLE_CLIENT_ID", "--password-stdin", input_bytes=pw_in)
-            run_kee(home, "match", "google-client-secret", "--scope", "tech", "--entry-uuid", uuids["csec"], "--field", "Password", "--env", "GOOGLE_CLIENT_SECRET", "--password-stdin", input_bytes=pw_in)
-            run_kee(home, "match", "google-main", "--scope", "tech", "--entry-uuid", uuids["rtok"], "--field", "Password", "--env", "GOOGLE_MAIN_RT", "--password-stdin", input_bytes=pw_in)
+            # 1. Metadata-only `--browse --json` lists UUIDs & fields without exposing any secrets
+            browsed_raw = run_kee(
+                home, "read", "--scope", "tech", "--browse", "--json", "--password-stdin",
+                input_bytes=pw_in,
+            ).stdout.decode()
+            self.assertNotIn(api_key_a, browsed_raw)
+            self.assertNotIn(api_key_b, browsed_raw)
+            browsed = json.loads(browsed_raw)
+            by_title = {e["title"]: e for e in browsed["entries"]}
+            self.assertIn("svc-a", by_title)
+            self.assertIn("Password", by_title["svc-a"]["fields"])
 
-            # Verify new provider templates save cleanly
-            run_kee(home, "http", "init-template", "todoist", "--name", "real-todoist", "--alias", "linear-key")
-            run_kee(home, "http", "init-template", "notion", "--name", "real-notion", "--alias", "linear-key")
-            run_kee(home, "http", "init-template", "google-readonly", "--name", "real-google", "--alias", "google-main")
+            run_kee(home, "match", "alias-a", "--scope", "tech", "--entry-uuid", by_title["svc-a"]["uuid"], "--field", "Password", "--env", "KEY_A", "--password-stdin", input_bytes=pw_in)
+            run_kee(home, "match", "alias-b", "--scope", "tech", "--entry-uuid", by_title["svc-b"]["uuid"], "--field", "Password", "--env", "KEY_B", "--password-stdin", input_bytes=pw_in)
 
-            state = {"token_calls": 0, "last_linear_ct": None, "last_linear_body": None}
+            # 2. `kee broker config` persists TTL & screen-lock settings in config.json
+            run_kee(home, "broker", "config", "--ttl-seconds", "18000", "--revoke-on-screen-lock", "true")
+            cfg_json = json.loads(run_kee(home, "broker", "config", "--json").stdout.decode())
+            self.assertEqual(cfg_json["ttl_seconds"], 18000)
+            self.assertTrue(cfg_json["revoke_on_screen_lock"])
+
+            state = {"last_ct": None, "last_body": None}
 
             class MockServices(BaseHTTPRequestHandler):
                 def log_message(self, format, *args):
@@ -332,52 +319,25 @@ class BrokerAndHttpTests(unittest.TestCase):
                 def do_POST(self):
                     length = int(self.headers.get("Content-Length", "0"))
                     raw = self.rfile.read(length).decode()
-                    if self.path == "/oauth/token":
-                        state["token_calls"] += 1
-                        assert f"refresh_token=" in raw
-                        tok = f"ya29_mock_access_{state['token_calls']}_{secrets.token_hex(4)}"
-                        state["last_access_token"] = tok
-                        body = json.dumps({"access_token": tok, "expires_in": 3600}).encode()
-                        self.send_response(200)
-                        self.send_header("Content-Type", "application/json")
-                        self.end_headers()
-                        self.wfile.write(body)
-                    elif self.path == "/graphql":
-                        assert self.headers.get("Authorization") == lin_key
-                        state["last_linear_ct"] = self.headers.get("Content-Type")
-                        state["last_linear_body"] = json.loads(raw)
-                        body = json.dumps({"data": {"viewer": {"name": "Alex"}}, "echo": lin_key}).encode()
-                        self.send_response(200)
-                        self.send_header("Content-Type", "application/json")
-                        self.end_headers()
-                        self.wfile.write(body)
-                    else:
-                        self.send_response(404)
-                        self.end_headers()
+                    assert self.headers.get("Authorization") == f"Bearer {api_key_a}"
+                    state["last_ct"] = self.headers.get("Content-Type")
+                    state["last_body"] = json.loads(raw)
+                    body = json.dumps({"ok": True, "echo": api_key_a}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(body)
 
                 def do_GET(self):
-                    auth = self.headers.get("Authorization", "")
-                    assert auth == f"Bearer {state['last_access_token']}"
-                    if self.path.startswith("/drive/v3/files/file1"):
-                        self.send_response(200)
-                        self.send_header("Content-Type", "application/octet-stream")
-                        self.end_headers()
-                        self.wfile.write(binary_blob)
-                    else:
-                        body = json.dumps({
-                            "emailAddress": "alex@example.com",
-                            "echo_access": state["last_access_token"],
-                            "echo_refresh": rtok,
-                        }).encode()
-                        self.send_response(200)
-                        self.send_header("Content-Type", "application/json")
-                        self.end_headers()
-                        self.wfile.write(body)
+                    assert self.headers.get("Authorization") == f"Bearer {api_key_b}"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.end_headers()
+                    self.wfile.write(binary_blob)
 
             server = HTTPServer(("127.0.0.1", 0), MockServices)
             port = server.server_address[1]
-            srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
-            srv_thread.start()
+            threading.Thread(target=server.serve_forever, daemon=True).start()
 
             sock = home / "run/broker.sock"
             proc = None
@@ -385,95 +345,78 @@ class BrokerAndHttpTests(unittest.TestCase):
                 (home / "http-profiles.json").write_text(json.dumps({
                     "version": 1,
                     "profiles": {
-                        "mock-linear": {
-                            "description": "Mock Linear GraphQL",
+                        "api-a": {
+                            "description": "Mock JSON POST API",
                             "allowed_hosts": [f"127.0.0.1:{port}"],
                             "allowed_methods": ["POST"],
-                            "allowed_path_prefixes": ["/graphql"],
-                            "inject": [{"target": "header", "alias": "linear-key", "name": "Authorization", "template": "{value}"}],
+                            "allowed_path_prefixes": ["/v1/"],
+                            "inject": [{"target": "header", "alias": "alias-a", "name": "Authorization", "template": "Bearer {value}"}],
                             "static_headers": {"Content-Type": "application/json"},
                             "require_approval": "session",
                             "allow_http_loopback": True,
                         },
-                        "mock-google": {
-                            "description": "Mock Google OAuth2",
+                        "api-b": {
+                            "description": "Mock binary download API",
                             "allowed_hosts": [f"127.0.0.1:{port}"],
                             "allowed_methods": ["GET"],
-                            "allowed_path_prefixes": ["/gmail/v1/", "/drive/v3/"],
-                            "inject": [{
-                                "target": "oauth2_bearer",
-                                "client_id_alias": "google-client-id",
-                                "client_secret_alias": "google-client-secret",
-                                "refresh_token_alias": "google-main",
-                                "token_url": f"http://127.0.0.1:{port}/oauth/token",
-                                "allow_http_loopback": True,
-                            }],
+                            "allowed_path_prefixes": ["/files/"],
+                            "inject": [{"target": "header", "alias": "alias-b", "name": "Authorization", "template": "Bearer {value}"}],
                             "require_approval": "session",
                             "allow_http_loopback": True,
                         },
                     },
                 }))
 
-                # Create HTTP group via CLI
-                run_kee(home, "http", "group-set", "daily", "--profiles", "mock-linear,mock-google", "--description", "Daily workspace bundle")
+                run_kee(home, "http", "group-set", "infra", "--profiles", "api-a,api-b", "--description", "Infra bundle")
                 groups = json.loads(run_kee(home, "http", "group-list", "--json").stdout.decode())
-                self.assertEqual(groups["daily"]["profiles"], ["mock-linear", "mock-google"])
+                self.assertEqual(groups["infra"]["profiles"], ["api-a", "api-b"])
 
-                # Start headless background broker
                 proc = subprocess.Popen(
-                    [BIN, "broker", "--user-mode", "--headless", "--socket", str(sock), "--ttl-seconds", "120"],
+                    [BIN, "broker", "--user-mode", "--headless", "--socket", str(sock)],
                     env=dict(os.environ, KEE_HOME=str(home)),
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                 )
                 wait_for(sock.is_socket)
 
-                # Unlock ENTIRE daily group with 1 password via `kee broker unlock group:daily`
-                unlock = run_kee(home, "broker", "unlock", "group:daily", "--socket", str(sock), "--password-stdin", input_bytes=pw_in)
-                self.assertIn(b"group:daily (2 profiles)", unlock.stdout)
+                # Broker picks up ttl_seconds=18000 from config.json automatically
+                snap = json.loads(run_kee(home, "broker", "status", "--socket", str(sock), "--json").stdout.decode())
+                self.assertEqual(snap["ttl_seconds"], 18000)
 
-                # 1. Call Linear with `--body -` (stdin) and static Content-Type header
-                gql = b'{"query":"{ viewer { name } }"}'
-                lin_res = run_kee(
-                    home, "http", "call", "mock-linear", "POST", f"http://127.0.0.1:{port}/graphql",
+                # Hot-reload new TTL without restarting broker
+                run_kee(home, "broker", "config", "--ttl-seconds", "3600")
+                snap2 = json.loads(run_kee(home, "broker", "status", "--socket", str(sock), "--json").stdout.decode())
+                self.assertEqual(snap2["ttl_seconds"], 3600)
+
+                # Unlock group in 1 password
+                unlock = run_kee(home, "broker", "unlock", "group:infra", "--socket", str(sock), "--password-stdin", input_bytes=pw_in)
+                self.assertIn(b"group:infra (2 profiles)", unlock.stdout)
+
+                # Call with `--body -` and static Content-Type header
+                res_a = run_kee(
+                    home, "http", "call", "api-a", "POST", f"http://127.0.0.1:{port}/v1/items",
                     "--body", "-", "--socket", str(sock),
-                    input_bytes=gql,
+                    input_bytes=b'{"hello":"world"}',
                 )
-                lin_json = json.loads(lin_res.stdout.decode())
-                self.assertEqual(lin_json["data"]["viewer"]["name"], "Alex")
-                self.assertEqual(lin_json["echo"], "[REDACTED_BY_KEE]")
-                self.assertEqual(state["last_linear_ct"], "application/json")
-                self.assertEqual(state["last_linear_body"]["query"], "{ viewer { name } }")
+                j_a = json.loads(res_a.stdout.decode())
+                self.assertTrue(j_a["ok"])
+                self.assertEqual(j_a["echo"], "[REDACTED_BY_KEE]")
+                self.assertEqual(state["last_ct"], "application/json")
+                self.assertEqual(state["last_body"]["hello"], "world")
 
-                # 2. Call Google -> refreshes OAuth2 token once, caches in RAM, scrubs access + refresh tokens!
-                g1 = run_kee(home, "http", "call", "mock-google", "GET", f"http://127.0.0.1:{port}/gmail/v1/users/me/profile", "--socket", str(sock))
-                g1_json = json.loads(g1.stdout.decode())
-                self.assertEqual(g1_json["emailAddress"], "alex@example.com")
-                self.assertEqual(g1_json["echo_access"], "[REDACTED_BY_KEE]")
-                self.assertEqual(g1_json["echo_refresh"], "[REDACTED_BY_KEE]")
-                self.assertEqual(state["token_calls"], 1)
-
-                # 3. Second Google call downloads binary file via `--out` and hits RAM OAuth2 cache (still 1 /token call)
-                out_file = root / "downloaded.png"
-                g2 = run_kee(
-                    home, "http", "call", "mock-google", "GET", f"http://127.0.0.1:{port}/drive/v3/files/file1?alt=media",
+                # Download binary via `--out`
+                out_file = root / "blob.bin"
+                res_b = run_kee(
+                    home, "http", "call", "api-b", "GET", f"http://127.0.0.1:{port}/files/1",
                     "--out", str(out_file), "--socket", str(sock),
                 )
-                receipt = json.loads(g2.stdout.decode())
+                receipt = json.loads(res_b.stdout.decode())
                 self.assertEqual(receipt["status"], 200)
                 self.assertEqual(receipt["bytes"], len(binary_blob))
                 self.assertEqual(out_file.read_bytes(), binary_blob)
-                self.assertEqual(state["token_calls"], 1)
 
-                # 4. Locking broker clears leases AND OAuth2 cache; re-unlock triggers fresh /token call
-                run_kee(home, "broker", "lock", "--socket", str(sock))
-                run_kee(home, "broker", "unlock", "group:daily", "--socket", str(sock), "--password-stdin", input_bytes=pw_in)
-                run_kee(home, "http", "call", "mock-google", "GET", f"http://127.0.0.1:{port}/gmail/v1/users/me/profile", "--socket", str(sock))
-                self.assertEqual(state["token_calls"], 2)
-
-                # Audit log must never contain any secret values
                 audit_raw = (home / "audit.jsonl").read_text()
-                for secret in [master, lin_key, cid, csec, rtok, state["last_access_token"]]:
+                for secret in [master, api_key_a, api_key_b]:
                     self.assertNotIn(secret, audit_raw)
             finally:
                 if proc is not None:

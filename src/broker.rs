@@ -37,8 +37,8 @@ use std::{
 use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
-pub const DEFAULT_TTL_SECONDS: u64 = 7200;
-pub const MAX_TTL_SECONDS: u64 = 14_400;
+pub const DEFAULT_TTL_SECONDS: u64 = config::DEFAULT_BROKER_TTL_SECONDS;
+pub const MAX_TTL_SECONDS: u64 = config::MAX_BROKER_TTL_SECONDS;
 const IO_TIMEOUT: Duration = Duration::from_secs(35);
 const MAX_FRAME: usize = 8 * 1024 * 1024;
 const MAX_PENDING: usize = 64;
@@ -212,6 +212,12 @@ pub struct BrokerSnapshot {
     pub socket_path: String,
     pub desktop_active: bool,
     pub touch_id_available: bool,
+    #[serde(default = "default_snapshot_ttl")]
+    pub ttl_seconds: u64,
+    #[serde(default = "default_snapshot_true")]
+    pub revoke_on_screen_lock: bool,
+    #[serde(default = "default_snapshot_true")]
+    pub touch_id_for_per_request: bool,
     pub leases: Vec<LeaseSummary>,
     pub pending: Vec<PendingRequest>,
     pub service_profiles: BTreeMap<String, Profile>,
@@ -268,10 +274,19 @@ pub struct PolicyBundle {
     pub dir: PathBuf,
     pub protected: bool,
     pub config: Config,
+    pub settings: config::BrokerSettings,
     pub catalog: Catalog,
     pub service_profiles: BTreeMap<String, Profile>,
     pub http_profiles: BTreeMap<String, HttpProfile>,
     pub http_groups: BTreeMap<String, HttpGroup>,
+}
+
+fn default_snapshot_ttl() -> u64 {
+    DEFAULT_TTL_SECONDS
+}
+
+fn default_snapshot_true() -> bool {
+    true
 }
 
 impl PolicyBundle {
@@ -302,6 +317,7 @@ impl PolicyBundle {
         }
         let config = Config::load_from(&dir, Scope::Tech)?;
         config.validate_vault()?;
+        let settings = config::BrokerSettings::load_from(&dir)?;
         let catalog = Catalog::load(&dir.join("access.json"))?;
         ensure!(
             catalog.database.canonicalize()? == config.database.canonicalize()?,
@@ -313,6 +329,7 @@ impl PolicyBundle {
             dir,
             protected: !user_mode,
             config,
+            settings,
             catalog,
             service_profiles,
             http_profiles,
@@ -335,14 +352,14 @@ pub struct BrokerEngine {
     state: Mutex<EngineState>,
     desktop: Mutex<Gate>,
     require_desktop: bool,
-    ttl: Duration,
+    ttl_override: Option<Duration>,
 }
 
 impl BrokerEngine {
     pub fn new(
         bundle: PolicyBundle,
         socket_path: PathBuf,
-        ttl: Duration,
+        ttl_override: Option<Duration>,
         require_desktop: bool,
     ) -> Result<Self> {
         let log = Log::local()?;
@@ -354,8 +371,33 @@ impl BrokerEngine {
             state: Mutex::default(),
             desktop: Mutex::default(),
             require_desktop,
-            ttl,
+            ttl_override,
         })
+    }
+
+    fn effective_ttl(&self) -> Duration {
+        if let Some(d) = self.ttl_override {
+            return d;
+        }
+        self.bundle
+            .lock()
+            .ok()
+            .map(|b| Duration::from_secs(b.settings.ttl_seconds))
+            .unwrap_or_else(|| Duration::from_secs(DEFAULT_TTL_SECONDS))
+    }
+
+    fn revoke_on_lock_enabled(&self) -> bool {
+        self.bundle
+            .lock()
+            .ok()
+            .is_none_or(|b| b.settings.revoke_on_screen_lock)
+    }
+
+    fn touch_id_enabled(&self) -> bool {
+        self.bundle
+            .lock()
+            .ok()
+            .is_none_or(|b| b.settings.touch_id_for_per_request)
     }
 
     pub fn reload_policies(&self) -> Result<()> {
@@ -382,7 +424,7 @@ impl BrokerEngine {
     }
 
     fn active_generation(&self) -> Option<u64> {
-        if !self.require_desktop {
+        if !self.require_desktop || !self.revoke_on_lock_enabled() {
             return Some(1);
         }
         self.desktop.lock().ok()?.active_generation(tick().ok()?)
@@ -403,7 +445,6 @@ impl BrokerEngine {
                 revoked.push((key.clone(), "expired", lease.selection.clone()));
             }
         }
-        let had_revoked = !revoked.is_empty();
         for (key, outcome, selection) in revoked {
             state.leases.remove(&key);
             let aliases = selection.into_iter().map(|(a, _)| a).collect();
@@ -411,15 +452,13 @@ impl BrokerEngine {
             req.kee_session = Some(self.session_id.clone());
             let _ = self.log.append(&req, outcome);
         }
-        if had_revoked {
-            http_proxy::clear_oauth_cache();
-        }
         Ok(())
     }
 
     pub fn snapshot(&self) -> Result<BrokerSnapshot> {
         let _ = self.reload_policies();
         self.expire_all()?;
+        let desktop_active = self.active_generation().is_some();
         let state = self
             .state
             .lock()
@@ -450,8 +489,13 @@ impl BrokerEngine {
             session_id: self.session_id.clone(),
             protected_mode: bundle.protected,
             socket_path: self.socket_path.display().to_string(),
-            desktop_active: self.active_generation().is_some(),
+            desktop_active,
             touch_id_available: crate::session::desktop::touch_id_available(),
+            ttl_seconds: self
+                .ttl_override
+                .map_or(bundle.settings.ttl_seconds, |d| d.as_secs()),
+            revoke_on_screen_lock: bundle.settings.revoke_on_screen_lock,
+            touch_id_for_per_request: bundle.settings.touch_id_for_per_request,
             leases,
             pending: state.pending.clone(),
             service_profiles: bundle.service_profiles.clone(),
@@ -510,7 +554,7 @@ impl BrokerEngine {
             for ((alias, _), val) in union_selection.into_iter().zip(union_values) {
                 value_map.insert(alias, val);
             }
-            let ttl = ttl.unwrap_or(self.ttl);
+            let ttl = ttl.unwrap_or_else(|| self.effective_ttl());
             let mut state = self
                 .state
                 .lock()
@@ -578,7 +622,7 @@ impl BrokerEngine {
             self.active_generation() == Some(generation),
             "Desktop state changed during approval; retry"
         );
-        let ttl = ttl.unwrap_or(self.ttl);
+        let ttl = ttl.unwrap_or_else(|| self.effective_ttl());
         let mut state = self
             .state
             .lock()
@@ -658,9 +702,6 @@ impl BrokerEngine {
             state.pending.clear();
             count
         };
-        if cleared > 0 || key.is_none() {
-            http_proxy::clear_oauth_cache();
-        }
         let mut req = Request::new(
             "broker",
             "tech".into(),
@@ -1010,6 +1051,7 @@ impl BrokerEngine {
                     );
                 };
                 if http_profile.require_approval == ApprovalMode::PerRequest
+                    && self.touch_id_enabled()
                     && crate::session::desktop::touch_id_available()
                     && self.require_desktop
                 {
@@ -1070,14 +1112,13 @@ pub fn serve(
     policy_dir: Option<&Path>,
     socket_override: Option<&Path>,
     user_mode: bool,
-    ttl_seconds: u64,
+    ttl_seconds: Option<u64>,
     headless: bool,
 ) -> Result<()> {
     read::disable_core_dumps()?;
-    ensure!(
-        (1..=MAX_TTL_SECONDS).contains(&ttl_seconds),
-        "Invalid broker TTL"
-    );
+    if let Some(secs) = ttl_seconds {
+        ensure!((1..=MAX_TTL_SECONDS).contains(&secs), "Invalid broker TTL");
+    }
     let bundle = PolicyBundle::load(policy_dir, user_mode)?;
     let socket_path = match socket_override {
         Some(p) => p.to_path_buf(),
@@ -1088,7 +1129,7 @@ pub fn serve(
     let engine = Arc::new(BrokerEngine::new(
         bundle,
         socket_path.clone(),
-        Duration::from_secs(ttl_seconds),
+        ttl_seconds.map(Duration::from_secs),
         require_desktop,
     )?);
     let listener = bind_listener(&socket_path)?;

@@ -2050,7 +2050,7 @@ pub fn run(
     policy_dir: Option<&Path>,
     socket_override: Option<&Path>,
     user_mode: bool,
-    ttl_seconds: u64,
+    ttl_seconds: Option<u64>,
 ) -> Result<()> {
     ensure!(
         io::stdin().is_terminal() && io::stderr().is_terminal(),
@@ -2087,7 +2087,7 @@ pub fn run(
         && let Ok(eng) = BrokerEngine::new(
             bundle,
             socket_path.clone(),
-            Duration::from_secs(ttl_seconds),
+            ttl_seconds.map(Duration::from_secs),
             desktop.is_some(),
         )
         && let Ok(listener) = broker::bind_listener(&socket_path)

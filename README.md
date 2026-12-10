@@ -103,10 +103,11 @@ vault matching, and filtered audit history.
 kee
 kee ui --user-mode
 
-# Multi-profile local broker, groups, and administration
+# Multi-profile local broker, settings, and administration
 kee broker --user-mode
 kee broker status
-kee broker unlock group:daily
+kee broker config --ttl-seconds 14400 --revoke-on-screen-lock true
+kee broker unlock service:workspace
 kee broker lock
 kee admin status
 kee admin approve my-service --binary /path/to/service --alias api-token --alias tls-cert
@@ -114,14 +115,9 @@ kee run --profile my-service --user-mode -- --serve
 
 # Allowlisted HTTPS capability proxy (secrets injected via curl stdin, scrubbed from responses)
 kee http init-template cloudflare --name cf-read --alias cf-token
-kee http init-template linear --name linear --alias linear-key
-kee http init-template todoist --name todoist --alias todoist-key
-kee http init-template notion --name notion --alias notion-key
-kee oauth google --alias google-main --profile google-main
-kee http group-set daily --profiles linear,todoist,notion,google-main
+kee http group-set infra --profiles cf-read,hetzner
 kee http list
 kee http call cf-read GET https://api.cloudflare.com/client/v4/zones
-kee http call google-main GET 'https://www.googleapis.com/drive/v3/files/FILE_ID?alt=media' --out ./file.pdf
 
 # VPS encrypted systemd-creds sync v2 (atomic rotate, drift verify, Docker template)
 kee transfer --scope tech --source api-token --target user@vps.example --credential api-token --rotate --reload-unit app.service

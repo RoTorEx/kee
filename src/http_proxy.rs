@@ -6,7 +6,6 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::CString,
@@ -18,36 +17,12 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Mutex, OnceLock},
     thread,
-    time::{Duration, Instant},
 };
 use zeroize::Zeroizing;
 
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const STATUS_MARKER: &[u8] = b"\n__KEE_HTTP_STATUS__:";
-const OAUTH_REFRESH_MARGIN: Duration = Duration::from_secs(120);
-
-struct CachedOAuthToken {
-    access_token: Zeroizing<String>,
-    expires_at: Instant,
-}
-
-fn oauth_cache() -> &'static Mutex<BTreeMap<[u8; 32], CachedOAuthToken>> {
-    static CACHE: OnceLock<Mutex<BTreeMap<[u8; 32], CachedOAuthToken>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
-}
-
-/// Immediately zeroize and drop all cached OAuth2 access tokens in RAM.
-pub fn clear_oauth_cache() {
-    if let Ok(mut guard) = oauth_cache().lock() {
-        guard.clear();
-    }
-}
-
-fn default_google_token_url() -> String {
-    "https://oauth2.googleapis.com/token".to_owned()
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -85,16 +60,6 @@ pub enum Injection {
         alias: String,
         name: String,
     },
-    #[serde(rename = "oauth2_bearer")]
-    OAuth2Bearer {
-        client_id_alias: String,
-        client_secret_alias: String,
-        refresh_token_alias: String,
-        #[serde(default = "default_google_token_url")]
-        token_url: String,
-        #[serde(default)]
-        allow_http_loopback: bool,
-    },
 }
 
 impl Injection {
@@ -107,16 +72,6 @@ impl Injection {
                 username_alias,
                 password_alias,
             } => vec![username_alias.as_str(), password_alias.as_str()],
-            Self::OAuth2Bearer {
-                client_id_alias,
-                client_secret_alias,
-                refresh_token_alias,
-                ..
-            } => vec![
-                client_id_alias.as_str(),
-                client_secret_alias.as_str(),
-                refresh_token_alias.as_str(),
-            ],
         }
     }
 
@@ -129,10 +84,6 @@ impl Injection {
                 password_alias,
             } => format!("{username_alias}+{password_alias} → Basic Auth"),
             Self::Query { alias, name } => format!("{alias} → ?{name}"),
-            Self::OAuth2Bearer {
-                refresh_token_alias,
-                ..
-            } => format!("{refresh_token_alias} → OAuth2 Bearer (auto-refresh)"),
         }
     }
 }
@@ -297,21 +248,6 @@ fn validate_profile(name: &str, profile: &HttpProfile) -> Result<()> {
                 template.contains("{value}") && !template.chars().any(char::is_control),
                 "Header template must contain {{value}} and no control characters"
             );
-        }
-        if let Injection::OAuth2Bearer {
-            token_url,
-            allow_http_loopback,
-            ..
-        } = item
-        {
-            let parsed = parse_url(token_url)?;
-            let is_loopback = parsed.host == "127.0.0.1" || parsed.host == "localhost";
-            if parsed.scheme != "https" {
-                ensure!(
-                    parsed.scheme == "http" && *allow_http_loopback && is_loopback,
-                    "OAuth2 token_url in profile {name} must use HTTPS"
-                );
-            }
         }
     }
     for (hname, hval) in &profile.static_headers {
@@ -523,7 +459,7 @@ pub fn validate_request(profile: &HttpProfile, req: &HttpRequest) -> Result<()> 
             Injection::Header { name, .. } => {
                 reserved_headers.insert(name.to_ascii_lowercase());
             }
-            Injection::BasicAuth { .. } | Injection::OAuth2Bearer { .. } => {
+            Injection::BasicAuth { .. } => {
                 reserved_headers.insert("authorization".to_owned());
             }
             _ => {}
@@ -620,140 +556,6 @@ pub fn scrub_bytes(input: &[u8], secrets: &[Zeroizing<Vec<u8>>]) -> (Vec<u8>, us
     (buf, count)
 }
 
-fn resolve_oauth2_bearer(
-    token_url: &str,
-    client_id: &str,
-    client_secret: &str,
-    refresh_token: &str,
-    allow_http_loopback: bool,
-) -> Result<Zeroizing<String>> {
-    let mut hasher = Sha256::new();
-    hasher.update(token_url.as_bytes());
-    hasher.update([0]);
-    hasher.update(client_id.as_bytes());
-    hasher.update([0]);
-    hasher.update(refresh_token.as_bytes());
-    let key: [u8; 32] = hasher.finalize().into();
-
-    let now = Instant::now();
-    if let Ok(guard) = oauth_cache().lock()
-        && let Some(cached) = guard.get(&key)
-        && cached.expires_at > now + OAUTH_REFRESH_MARGIN
-    {
-        return Ok(cached.access_token.clone());
-    }
-
-    let parsed = parse_url(token_url)?;
-    let is_loopback = parsed.host == "127.0.0.1" || parsed.host == "localhost";
-    if parsed.scheme != "https" {
-        ensure!(
-            parsed.scheme == "http" && allow_http_loopback && is_loopback,
-            "[policy_denied] OAuth2 token_url must use HTTPS"
-        );
-    }
-
-    let form = Zeroizing::new(format!(
-        "grant_type=refresh_token&client_id={}&client_secret={}&refresh_token={}",
-        percent_encode(client_id),
-        percent_encode(client_secret),
-        percent_encode(refresh_token),
-    ));
-    let mut cfg = Zeroizing::new(String::new());
-    cfg.push_str("request = \"POST\"\n");
-    cfg.push_str(&format!("url = {}\n", curl_escape(token_url)));
-    cfg.push_str("header = \"Content-Type: application/x-www-form-urlencoded\"\n");
-    cfg.push_str(&format!("data-raw = {}\n", curl_escape(&form)));
-
-    let mut cmd = Command::new("/usr/bin/curl");
-    cmd.args([
-        "--disable",
-        "--silent",
-        "--show-error",
-        "--noproxy",
-        "*",
-        "--max-redirs",
-        "0",
-        "--connect-timeout",
-        "10",
-        "--max-time",
-        "20",
-        "--write-out",
-        "\n__KEE_HTTP_STATUS__:%{http_code}",
-        "--config",
-        "-",
-    ]);
-    if !allow_http_loopback {
-        cmd.args(["--proto", "=https", "--proto-redir", "=https"]);
-    } else {
-        cmd.args(["--proto", "=http,https", "--proto-redir", "=http,https"]);
-    }
-    let mut child = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("Cannot start /usr/bin/curl for OAuth2 refresh")?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(cfg.as_bytes())?;
-    }
-    let output = child.wait_with_output()?;
-
-    let scrub_list = vec![
-        Zeroizing::new(client_secret.as_bytes().to_vec()),
-        Zeroizing::new(refresh_token.as_bytes().to_vec()),
-    ];
-    if !output.status.success() {
-        let (clean_err, _) = scrub_bytes(&output.stderr, &scrub_list);
-        bail!(
-            "OAuth2 token refresh failed: {}",
-            crate::ui::one_line(String::from_utf8_lossy(&clean_err).trim())
-        );
-    }
-    let pos = output
-        .stdout
-        .windows(STATUS_MARKER.len())
-        .rposition(|w| w == STATUS_MARKER)
-        .context("Missing HTTP status marker from OAuth2 token refresh")?;
-    let raw_body = &output.stdout[..pos];
-    let status_text = std::str::from_utf8(&output.stdout[pos + STATUS_MARKER.len()..])?.trim();
-    let status: u16 = status_text
-        .parse()
-        .context("Invalid HTTP status code from OAuth2 token refresh")?;
-    if !(200..300).contains(&status) {
-        let (clean_body, _) = scrub_bytes(raw_body, &scrub_list);
-        bail!(
-            "OAuth2 token refresh returned HTTP {status}: {}",
-            crate::ui::one_line(String::from_utf8_lossy(&clean_body).trim())
-        );
-    }
-
-    #[derive(Deserialize)]
-    struct TokenResp {
-        access_token: String,
-        #[serde(default)]
-        expires_in: Option<u64>,
-    }
-    let parsed_resp: TokenResp =
-        serde_json::from_slice(raw_body).context("Invalid JSON from OAuth2 token endpoint")?;
-    let token = Zeroizing::new(parsed_resp.access_token.trim().to_owned());
-    ensure!(
-        !token.is_empty() && !token.chars().any(|c| c.is_control() || c.is_whitespace()),
-        "OAuth2 token endpoint returned an invalid access_token"
-    );
-    let ttl_secs = parsed_resp.expires_in.unwrap_or(3600).clamp(60, 7200);
-    let expires_at = Instant::now() + Duration::from_secs(ttl_secs);
-    if let Ok(mut guard) = oauth_cache().lock() {
-        guard.insert(
-            key,
-            CachedOAuthToken {
-                access_token: token.clone(),
-                expires_at,
-            },
-        );
-    }
-    Ok(token)
-}
-
 /// Execute an allowlisted HTTPS request via `/usr/bin/curl --config -`,
 /// injecting secrets strictly in memory/pipes (zero secrets in argv or disk)
 /// and scrubbing any echoed secrets from the response.
@@ -837,39 +639,6 @@ pub fn execute_http(
                 url.push_str(&percent_encode(name));
                 url.push('=');
                 url.push_str(&percent_encode(text));
-            }
-            Injection::OAuth2Bearer {
-                client_id_alias,
-                client_secret_alias,
-                refresh_token_alias,
-                token_url,
-                allow_http_loopback,
-            } => {
-                let cid = std::str::from_utf8(
-                    secret_map
-                        .get(client_id_alias.as_str())
-                        .with_context(|| format!("Missing alias {client_id_alias}"))?,
-                )?
-                .trim();
-                let csec = std::str::from_utf8(
-                    secret_map
-                        .get(client_secret_alias.as_str())
-                        .with_context(|| format!("Missing alias {client_secret_alias}"))?,
-                )?
-                .trim();
-                let rtok = std::str::from_utf8(
-                    secret_map
-                        .get(refresh_token_alias.as_str())
-                        .with_context(|| format!("Missing alias {refresh_token_alias}"))?,
-                )?
-                .trim();
-                let access_token =
-                    resolve_oauth2_bearer(token_url, cid, csec, rtok, *allow_http_loopback)?;
-                extra_scrub.push(Zeroizing::new(access_token.as_bytes().to_vec()));
-                headers.push((
-                    "Authorization".to_owned(),
-                    Zeroizing::new(format!("Bearer {}", access_token.as_str())),
-                ));
             }
         }
     }
@@ -1021,22 +790,11 @@ pub fn execute_http(
     })
 }
 
-/// Built-in starter templates for common API providers.
+/// Built-in starter templates for common infrastructure API providers.
 pub fn template_profile(
     provider: &str,
     alias: &str,
     second_alias: Option<&str>,
-) -> Result<HttpProfile> {
-    template_profile_opts(provider, alias, second_alias, None, None)
-}
-
-/// Built-in starter templates with optional OAuth2 client aliases.
-pub fn template_profile_opts(
-    provider: &str,
-    alias: &str,
-    second_alias: Option<&str>,
-    client_id_alias: Option<&str>,
-    client_secret_alias: Option<&str>,
 ) -> Result<HttpProfile> {
     match provider.to_ascii_lowercase().as_str() {
         "cloudflare" | "cloudflare-read" => Ok(HttpProfile {
@@ -1127,96 +885,6 @@ pub fn template_profile_opts(
             require_approval: ApprovalMode::Session,
             allow_http_loopback: false,
         }),
-        "linear" => Ok(HttpProfile {
-            description: format!("Linear GraphQL API using alias {alias}"),
-            allowed_hosts: vec!["api.linear.app".into()],
-            allowed_methods: vec!["POST".into()],
-            allowed_path_prefixes: vec!["/graphql".into()],
-            inject: vec![Injection::Header {
-                alias: alias.to_owned(),
-                name: "Authorization".into(),
-                template: "{value}".into(),
-            }],
-            static_headers: BTreeMap::from([(
-                "Content-Type".to_owned(),
-                "application/json".to_owned(),
-            )]),
-            require_approval: ApprovalMode::Session,
-            allow_http_loopback: false,
-        }),
-        "todoist" => Ok(HttpProfile {
-            description: format!("Todoist REST API v1 using alias {alias}"),
-            allowed_hosts: vec!["api.todoist.com".into()],
-            allowed_methods: vec!["GET".into(), "POST".into(), "DELETE".into()],
-            allowed_path_prefixes: vec!["/api/v1/".into()],
-            inject: vec![Injection::Header {
-                alias: alias.to_owned(),
-                name: "Authorization".into(),
-                template: "Bearer {value}".into(),
-            }],
-            static_headers: BTreeMap::new(),
-            require_approval: ApprovalMode::Session,
-            allow_http_loopback: false,
-        }),
-        "notion" => Ok(HttpProfile {
-            description: format!("Notion REST API v1 using alias {alias}"),
-            allowed_hosts: vec!["api.notion.com".into()],
-            allowed_methods: vec!["GET".into(), "POST".into(), "PATCH".into()],
-            allowed_path_prefixes: vec!["/v1/".into()],
-            inject: vec![Injection::Header {
-                alias: alias.to_owned(),
-                name: "Authorization".into(),
-                template: "Bearer {value}".into(),
-            }],
-            static_headers: BTreeMap::from([(
-                "Notion-Version".to_owned(),
-                "2022-06-28".to_owned(),
-            )]),
-            require_approval: ApprovalMode::Session,
-            allow_http_loopback: false,
-        }),
-        "google" | "google-readonly" => {
-            let readonly = provider.eq_ignore_ascii_case("google-readonly");
-            let cid = client_id_alias.unwrap_or("google-client-id").to_owned();
-            let csec = client_secret_alias
-                .unwrap_or("google-client-secret")
-                .to_owned();
-            let methods = if readonly {
-                vec!["GET".into()]
-            } else {
-                vec![
-                    "GET".into(),
-                    "POST".into(),
-                    "PATCH".into(),
-                    "PUT".into(),
-                    "DELETE".into(),
-                ]
-            };
-            Ok(HttpProfile {
-                description: format!(
-                    "Google {}API (Gmail/Calendar/Drive) using refresh alias {alias}",
-                    if readonly { "read-only " } else { "" }
-                ),
-                allowed_hosts: vec!["gmail.googleapis.com".into(), "www.googleapis.com".into()],
-                allowed_methods: methods,
-                allowed_path_prefixes: vec![
-                    "/gmail/v1/".into(),
-                    "/calendar/v3/".into(),
-                    "/drive/v3/".into(),
-                    "/upload/drive/v3/".into(),
-                ],
-                inject: vec![Injection::OAuth2Bearer {
-                    client_id_alias: cid,
-                    client_secret_alias: csec,
-                    refresh_token_alias: alias.to_owned(),
-                    token_url: default_google_token_url(),
-                    allow_http_loopback: false,
-                }],
-                static_headers: BTreeMap::new(),
-                require_approval: ApprovalMode::Session,
-                allow_http_loopback: false,
-            })
-        }
         "openrouter" => Ok(HttpProfile {
             description: format!("OpenRouter API using alias {alias}"),
             allowed_hosts: vec!["openrouter.ai".into()],
@@ -1232,7 +900,7 @@ pub fn template_profile_opts(
             allow_http_loopback: false,
         }),
         _ => bail!(
-            "Unknown provider template '{provider}'. Choose: cloudflare, cloudflare-write, porkbun, hetzner, github, linear, todoist, notion, google, google-readonly, openrouter"
+            "Unknown provider template '{provider}'. Choose: cloudflare, cloudflare-write, porkbun, hetzner, github, openrouter"
         ),
     }
 }
@@ -1313,51 +981,30 @@ mod tests {
     }
 
     #[test]
-    fn groups_and_new_templates_validate_and_persist() {
+    fn groups_and_templates_validate_and_persist() {
         let dir = tempfile::tempdir().unwrap();
-        let linear = template_profile("linear", "linear-key", None).unwrap();
-        let todoist = template_profile("todoist", "todoist-key", None).unwrap();
-        let notion = template_profile("notion", "notion-key", None).unwrap();
-        let google = template_profile("google-readonly", "google-main", None).unwrap();
-        assert_eq!(
-            notion
-                .static_headers
-                .get("Notion-Version")
-                .map(String::as_str),
-            Some("2022-06-28")
-        );
-        assert_eq!(google.allowed_methods, vec!["GET"]);
-        assert_eq!(
-            google.aliases(),
-            vec!["google-client-id", "google-client-secret", "google-main"]
-        );
+        let cf = template_profile("cloudflare", "cf-token", None).unwrap();
+        let hetzner = template_profile("hetzner", "hz-token", None).unwrap();
+        let github = template_profile("github", "gh-token", None).unwrap();
 
-        save_profile(dir.path(), "linear", linear).unwrap();
-        save_profile(dir.path(), "todoist", todoist).unwrap();
-        save_profile(dir.path(), "notion", notion).unwrap();
-        save_profile(dir.path(), "google-main", google).unwrap();
+        save_profile(dir.path(), "cf-read", cf).unwrap();
+        save_profile(dir.path(), "hetzner", hetzner).unwrap();
+        save_profile(dir.path(), "github", github).unwrap();
 
         save_group(
             dir.path(),
-            "daily",
+            "infra",
             HttpGroup {
-                description: "Daily workspace APIs".into(),
-                profiles: vec!["linear".into(), "todoist".into(), "notion".into()],
+                description: "Read-only infra APIs".into(),
+                profiles: vec!["cf-read".into(), "hetzner".into()],
             },
         )
         .unwrap();
 
-        // Saving another profile must preserve groups.
-        let cf = template_profile("cloudflare", "cf-token", None).unwrap();
-        save_profile(dir.path(), "cf-read", cf).unwrap();
-
         let (profiles, groups) = profiles_and_groups_from(dir.path()).unwrap();
-        assert_eq!(profiles.len(), 5);
+        assert_eq!(profiles.len(), 3);
         assert_eq!(groups.len(), 1);
-        assert_eq!(
-            groups["daily"].profiles,
-            vec!["linear", "todoist", "notion"]
-        );
+        assert_eq!(groups["infra"].profiles, vec!["cf-read", "hetzner"]);
 
         // Reject group referencing an unknown profile.
         let bad = save_group(
@@ -1369,121 +1016,5 @@ mod tests {
             },
         );
         assert!(bad.is_err());
-    }
-
-    #[test]
-    fn oauth2_bearer_refreshes_caches_scrubs_and_clears() {
-        use std::io::Read;
-        use std::net::TcpListener;
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        clear_oauth_cache();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let token_hits = Arc::new(AtomicUsize::new(0));
-        let hits_bg = Arc::clone(&token_hits);
-
-        // Expect 4 HTTP requests: /token #1, /gmail #1, /gmail #2 (cached), /token #2 (after clear), /gmail #3 = 5 total.
-        let server = thread::spawn(move || {
-            for _ in 0..5 {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut buf = [0u8; 4096];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                let req_text = String::from_utf8_lossy(&buf[..n]);
-                let (status, body) = if req_text.starts_with("POST /token ") {
-                    let count = hits_bg.fetch_add(1, Ordering::SeqCst) + 1;
-                    (
-                        "200 OK",
-                        format!(
-                            r#"{{"access_token":"ya29_mock_access_token_{count}","expires_in":3600}}"#
-                        ),
-                    )
-                } else {
-                    let has_bearer = req_text.lines().any(|l| {
-                        l.to_ascii_lowercase()
-                            .starts_with("authorization: bearer ya29_mock_access_token_")
-                    });
-                    let has_static = req_text
-                        .lines()
-                        .any(|l| l.eq_ignore_ascii_case("x-custom-static: keep-me"));
-                    assert!(has_bearer, "missing bearer header: {req_text}");
-                    assert!(has_static, "missing static header: {req_text}");
-                    (
-                        "200 OK",
-                        r#"{"email":"alex@example.com","echo":"ya29_mock_access_token_1","rt":"1//refresh_secret_999"}"#.to_owned(),
-                    )
-                };
-                let resp = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = stream.write_all(resp.as_bytes());
-            }
-        });
-
-        let profile = HttpProfile {
-            description: "Mock Google OAuth".into(),
-            allowed_hosts: vec![format!("127.0.0.1:{port}")],
-            allowed_methods: vec!["GET".into()],
-            allowed_path_prefixes: vec!["/gmail/v1/".into()],
-            inject: vec![Injection::OAuth2Bearer {
-                client_id_alias: "cid".into(),
-                client_secret_alias: "csec".into(),
-                refresh_token_alias: "rtok".into(),
-                token_url: format!("http://127.0.0.1:{port}/token"),
-                allow_http_loopback: true,
-            }],
-            static_headers: BTreeMap::from([("X-Custom-Static".into(), "keep-me".into())]),
-            require_approval: ApprovalMode::Session,
-            allow_http_loopback: true,
-        };
-        let dummy = crate::read::Binding {
-            entry: String::new(),
-            entry_uuid: Some("00000000-0000-0000-0000-000000000000".into()),
-            field: "Password".into(),
-            attachment: None,
-            env: Some("UNUSED".into()),
-            description: "mock".into(),
-        };
-        let selection = vec![
-            ("cid".into(), dummy.clone()),
-            ("csec".into(), dummy.clone()),
-            ("rtok".into(), dummy),
-        ];
-        let values = vec![
-            Zeroizing::new(b"mock-client-id.apps.googleusercontent.com".to_vec()),
-            Zeroizing::new(b"GOCSPX-mock_client_secret".to_vec()),
-            Zeroizing::new(b"1//refresh_secret_999".to_vec()),
-        ];
-        let req = HttpRequest {
-            method: "GET".into(),
-            url: format!("http://127.0.0.1:{port}/gmail/v1/users/me/profile"),
-            headers: vec![],
-            body: None,
-        };
-
-        let r1 = execute_http(&profile, &selection, &values, &req).unwrap();
-        assert_eq!(r1.status, 200);
-        let text1 = String::from_utf8(r1.body).unwrap();
-        assert!(text1.contains("alex@example.com"));
-        assert!(!text1.contains("ya29_mock_access_token_1"));
-        assert!(!text1.contains("1//refresh_secret_999"));
-        assert!(r1.scrubbed_count >= 2);
-        assert_eq!(token_hits.load(Ordering::SeqCst), 1);
-
-        // 2nd call hits RAM cache (no second /token POST).
-        let r2 = execute_http(&profile, &selection, &values, &req).unwrap();
-        assert_eq!(r2.status, 200);
-        assert_eq!(token_hits.load(Ordering::SeqCst), 1);
-
-        // Clearing cache forces fresh OAuth2 refresh.
-        clear_oauth_cache();
-        let r3 = execute_http(&profile, &selection, &values, &req).unwrap();
-        assert_eq!(r3.status, 200);
-        assert_eq!(token_hits.load(Ordering::SeqCst), 2);
-
-        server.join().unwrap();
-        clear_oauth_cache();
     }
 }

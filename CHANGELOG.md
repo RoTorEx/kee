@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Keep `kee` strictly focused on KeePass vaults, the local RAM broker, and generic HTTP/service delivery: remove the `kee oauth` subcommand, `oauth2_bearer` injection, and app-specific templates (`linear`, `todoist`, `notion`, `google`) so per-machine OAuth lives outside `TECH.kdbx`.
+- Add declarative `broker` settings in `config.json` (`ttl_seconds` up to 12h / `43200`, `revoke_on_screen_lock`, `touch_id_for_per_request`) with `kee broker config` CLI and live hot-reload (no broker restart or LaunchAgent XML edits needed).
+- Add metadata-only `kee read --scope tech --browse --json` so external TUI setup wizards can search vault entries, UUIDs, and field names without exposing secret values.
+
 ## [0.5.0] - 2026-12-10
 
 

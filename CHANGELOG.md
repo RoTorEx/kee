@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-10
+
+
 - Add declarative HTTP profile groups (`groups` in `http-profiles.json`, `kee http group-set`, `kee http group-list`, and `GRP` rows in `kee ui`) so unlocking a bundle like `group:daily` decrypts `TECH.kdbx` once and issues per-profile `mlock` leases for all member profiles together.
 - Add `kee broker unlock <group|http|service>:<name>` and remote approve/deny over the owner-only broker socket so background LaunchAgent (`--headless`) brokers can be unlocked from the CLI or an attached `kee ui` without restarting.
 - Enable macOS desktop sleep/screen-lock monitoring in `--headless` LaunchAgent mode whenever an Aqua GUI session is present so RAM leases and cached OAuth2 access tokens are wiped automatically on Mac lock/sleep.

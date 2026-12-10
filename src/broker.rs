@@ -1,7 +1,7 @@
 use crate::{
     audit::{self, Caller, Log, Request, valid_label},
     config::{self, Config, Scope},
-    http_proxy::{self, ApprovalMode, HttpProfile, HttpRequest, HttpResponse},
+    http_proxy::{self, ApprovalMode, HttpGroup, HttpProfile, HttpRequest, HttpResponse},
     mappings::{self, Profile},
     read::{self, Catalog, Selection},
     session::{
@@ -216,6 +216,8 @@ pub struct BrokerSnapshot {
     pub pending: Vec<PendingRequest>,
     pub service_profiles: BTreeMap<String, Profile>,
     pub http_profiles: BTreeMap<String, HttpProfile>,
+    #[serde(default)]
+    pub http_groups: BTreeMap<String, HttpGroup>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -232,6 +234,18 @@ enum ClientMsg {
         requester: String,
         request: HttpRequest,
     },
+    Approve {
+        kind: String,
+        profile: String,
+        #[serde(default)]
+        ttl_seconds: Option<u64>,
+    },
+    ApprovePending {
+        id: String,
+    },
+    DenyPending {
+        id: String,
+    },
     Lock {
         key: Option<String>,
     },
@@ -245,6 +259,8 @@ enum BrokerMsg {
     Denied { code: String, message: String },
     Ready { count: usize },
     HttpOk { response: HttpResponse },
+    Approved { key: String },
+    Ok,
     Locked { cleared: usize },
 }
 
@@ -255,6 +271,7 @@ pub struct PolicyBundle {
     pub catalog: Catalog,
     pub service_profiles: BTreeMap<String, Profile>,
     pub http_profiles: BTreeMap<String, HttpProfile>,
+    pub http_groups: BTreeMap<String, HttpGroup>,
 }
 
 impl PolicyBundle {
@@ -291,7 +308,7 @@ impl PolicyBundle {
             "Broker access catalog belongs to a different database"
         );
         let service_profiles = mappings::profiles_from(&dir)?;
-        let http_profiles = http_proxy::profiles_from(&dir)?;
+        let (http_profiles, http_groups) = http_proxy::profiles_and_groups_from(&dir)?;
         Ok(Self {
             dir,
             protected: !user_mode,
@@ -299,6 +316,7 @@ impl PolicyBundle {
             catalog,
             service_profiles,
             http_profiles,
+            http_groups,
         })
     }
 }
@@ -385,12 +403,16 @@ impl BrokerEngine {
                 revoked.push((key.clone(), "expired", lease.selection.clone()));
             }
         }
+        let had_revoked = !revoked.is_empty();
         for (key, outcome, selection) in revoked {
             state.leases.remove(&key);
             let aliases = selection.into_iter().map(|(a, _)| a).collect();
             let mut req = Request::new("broker", "tech".into(), aliases, key);
             req.kee_session = Some(self.session_id.clone());
             let _ = self.log.append(&req, outcome);
+        }
+        if had_revoked {
+            http_proxy::clear_oauth_cache();
         }
         Ok(())
     }
@@ -434,6 +456,7 @@ impl BrokerEngine {
             pending: state.pending.clone(),
             service_profiles: bundle.service_profiles.clone(),
             http_profiles: bundle.http_profiles.clone(),
+            http_groups: bundle.http_groups.clone(),
         })
     }
 
@@ -448,6 +471,80 @@ impl BrokerEngine {
         let generation = self
             .active_generation()
             .context("Unlock requires an active unlocked macOS desktop session")?;
+        if kind == "group" {
+            let (config, members, union_selection) = {
+                let bundle = self
+                    .bundle
+                    .lock()
+                    .map_err(|_| anyhow!("Broker policy lock poisoned"))?;
+                let group = bundle
+                    .http_groups
+                    .get(profile_name)
+                    .with_context(|| format!("Unknown HTTP group {profile_name}"))?;
+                let mut members: Vec<(String, Selection)> =
+                    Vec::with_capacity(group.profiles.len());
+                let mut union_selection: Selection = Vec::new();
+                let mut seen = std::collections::BTreeSet::new();
+                for member_name in &group.profiles {
+                    let profile = bundle.http_profiles.get(member_name).with_context(|| {
+                        format!(
+                            "Group {profile_name} references unknown HTTP profile {member_name}"
+                        )
+                    })?;
+                    let sel = profile.selection(&bundle.catalog)?;
+                    for (alias, binding) in &sel {
+                        if seen.insert(alias.clone()) {
+                            union_selection.push((alias.clone(), binding.clone()));
+                        }
+                    }
+                    members.push((member_name.clone(), sel));
+                }
+                (bundle.config.clone(), members, union_selection)
+            };
+            let union_values = read::selected_values_mixed(&config, &union_selection, password)?;
+            ensure!(
+                self.active_generation() == Some(generation),
+                "Desktop state changed during approval; retry"
+            );
+            let mut value_map: BTreeMap<String, Zeroizing<Vec<u8>>> = BTreeMap::new();
+            for ((alias, _), val) in union_selection.into_iter().zip(union_values) {
+                value_map.insert(alias, val);
+            }
+            let ttl = ttl.unwrap_or(self.ttl);
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|_| anyhow!("Broker state lock poisoned"))?;
+            let count = members.len();
+            for (member_name, member_sel) in members {
+                let mut member_vals = Vec::with_capacity(member_sel.len());
+                for (alias, _) in &member_sel {
+                    let val = value_map
+                        .get(alias)
+                        .with_context(|| format!("Missing decrypted value for alias {alias}"))?;
+                    member_vals.push(val.clone());
+                }
+                let mut requesters: Vec<String> = state
+                    .pending
+                    .iter()
+                    .filter(|item| item.kind == "http" && item.profile == member_name)
+                    .map(|item| item.requester.clone())
+                    .collect();
+                requesters.sort();
+                requesters.dedup();
+                let aliases: Vec<String> = member_sel.iter().map(|(a, _)| a.clone()).collect();
+                let key = format!("http:{member_name}");
+                let lease = MlockLease::new(member_sel, member_vals, ttl, generation, requesters)?;
+                state
+                    .pending
+                    .retain(|item| !(item.kind == "http" && item.profile == member_name));
+                state.leases.insert(key.clone(), lease);
+                let mut req = Request::new("broker", "tech".into(), aliases, key);
+                req.kee_session = Some(self.session_id.clone());
+                self.log.append(&req, "unlocked")?;
+            }
+            return Ok(format!("group:{profile_name} ({count} profiles)"));
+        }
         let (config, selection, key) = {
             let bundle = self
                 .bundle
@@ -561,6 +658,9 @@ impl BrokerEngine {
             state.pending.clear();
             count
         };
+        if cleared > 0 || key.is_none() {
+            http_proxy::clear_oauth_cache();
+        }
         let mut req = Request::new(
             "broker",
             "tech".into(),
@@ -631,6 +731,80 @@ impl BrokerEngine {
                 let cleared = self.lock(key.as_deref())?;
                 send_json(socket, &BrokerMsg::Locked { cleared })
             }
+            ClientMsg::Approve {
+                kind,
+                profile,
+                ttl_seconds,
+            } => {
+                let raw_pw = read_frame(socket, 4096)?;
+                let password = Zeroizing::new(
+                    String::from_utf8(raw_pw.to_vec())
+                        .map_err(|_| anyhow!("Password must be valid UTF-8"))?,
+                );
+                if !matches!(kind.as_str(), "service" | "http" | "group") || !valid_label(&profile)
+                {
+                    return send_json(
+                        socket,
+                        &BrokerMsg::Denied {
+                            code: "invalid_request".into(),
+                            message: "Invalid profile kind or name".into(),
+                        },
+                    );
+                }
+                if let Some(secs) = ttl_seconds
+                    && !(1..=MAX_TTL_SECONDS).contains(&secs)
+                {
+                    return send_json(
+                        socket,
+                        &BrokerMsg::Denied {
+                            code: "invalid_request".into(),
+                            message: "Invalid TTL seconds".into(),
+                        },
+                    );
+                }
+                match self.approve_profile(
+                    &kind,
+                    &profile,
+                    &password,
+                    ttl_seconds.map(Duration::from_secs),
+                ) {
+                    Ok(key) => send_json(socket, &BrokerMsg::Approved { key }),
+                    Err(error) => send_json(
+                        socket,
+                        &BrokerMsg::Denied {
+                            code: "approve_failed".into(),
+                            message: format!("{error:#}"),
+                        },
+                    ),
+                }
+            }
+            ClientMsg::ApprovePending { id } => {
+                let raw_pw = read_frame(socket, 4096)?;
+                let password = Zeroizing::new(
+                    String::from_utf8(raw_pw.to_vec())
+                        .map_err(|_| anyhow!("Password must be valid UTF-8"))?,
+                );
+                match self.approve_pending(&id, &password) {
+                    Ok(key) => send_json(socket, &BrokerMsg::Approved { key }),
+                    Err(error) => send_json(
+                        socket,
+                        &BrokerMsg::Denied {
+                            code: "approve_failed".into(),
+                            message: format!("{error:#}"),
+                        },
+                    ),
+                }
+            }
+            ClientMsg::DenyPending { id } => match self.deny_pending(&id) {
+                Ok(()) => send_json(socket, &BrokerMsg::Ok),
+                Err(error) => send_json(
+                    socket,
+                    &BrokerMsg::Denied {
+                        code: "deny_failed".into(),
+                        message: format!("{error:#}"),
+                    },
+                ),
+            },
             ClientMsg::Acquire {
                 profile,
                 requester,
@@ -909,11 +1083,7 @@ pub fn serve(
         Some(p) => p.to_path_buf(),
         None => default_socket(policy_dir, user_mode)?,
     };
-    let desktop = if headless {
-        None
-    } else {
-        Desktop::start().ok()
-    };
+    let desktop = Desktop::start().ok();
     let require_desktop = desktop.is_some();
     let engine = Arc::new(BrokerEngine::new(
         bundle,
@@ -1028,7 +1198,7 @@ pub fn serve(
                         Err(err) => eprintln!("Approve failed: {err:#}"),
                     }
                 } else if !trimmed.is_empty() {
-                    eprintln!("Commands: status, approve <service|http>:<profile>, lock, quit");
+                    eprintln!("Commands: status, approve <group|http|service>:<name>, lock, quit");
                 }
             }
         });
@@ -1071,6 +1241,63 @@ pub fn client_lock(socket_path: &Path, key: Option<String>) -> Result<usize> {
     send_json(&mut stream, &ClientMsg::Lock { key })?;
     match recv_json(&mut stream)? {
         BrokerMsg::Locked { cleared } => Ok(cleared),
+        BrokerMsg::Denied { code, message } => bail!("[{code}] {message}"),
+        _ => bail!("Unexpected broker response"),
+    }
+}
+
+pub fn client_approve(
+    socket_path: &Path,
+    kind: &str,
+    profile: &str,
+    password: &str,
+    ttl_seconds: Option<u64>,
+) -> Result<String> {
+    let mut stream = UnixStream::connect(socket_path)
+        .with_context(|| format!("Kee broker is not running at {}", socket_path.display()))?;
+    stream.set_read_timeout(Some(IO_TIMEOUT))?;
+    stream.set_write_timeout(Some(IO_TIMEOUT))?;
+    send_json(
+        &mut stream,
+        &ClientMsg::Approve {
+            kind: kind.to_owned(),
+            profile: profile.to_owned(),
+            ttl_seconds,
+        },
+    )?;
+    write_frame(&mut stream, password.as_bytes())?;
+    match recv_json(&mut stream)? {
+        BrokerMsg::Approved { key } => Ok(key),
+        BrokerMsg::Denied { code, message } => bail!("[{code}] {message}"),
+        _ => bail!("Unexpected broker response"),
+    }
+}
+
+pub fn client_approve_pending(socket_path: &Path, id: &str, password: &str) -> Result<String> {
+    let mut stream = UnixStream::connect(socket_path)
+        .with_context(|| format!("Kee broker is not running at {}", socket_path.display()))?;
+    stream.set_read_timeout(Some(IO_TIMEOUT))?;
+    stream.set_write_timeout(Some(IO_TIMEOUT))?;
+    send_json(
+        &mut stream,
+        &ClientMsg::ApprovePending { id: id.to_owned() },
+    )?;
+    write_frame(&mut stream, password.as_bytes())?;
+    match recv_json(&mut stream)? {
+        BrokerMsg::Approved { key } => Ok(key),
+        BrokerMsg::Denied { code, message } => bail!("[{code}] {message}"),
+        _ => bail!("Unexpected broker response"),
+    }
+}
+
+pub fn client_deny_pending(socket_path: &Path, id: &str) -> Result<()> {
+    let mut stream = UnixStream::connect(socket_path)
+        .with_context(|| format!("Kee broker is not running at {}", socket_path.display()))?;
+    stream.set_read_timeout(Some(IO_TIMEOUT))?;
+    stream.set_write_timeout(Some(IO_TIMEOUT))?;
+    send_json(&mut stream, &ClientMsg::DenyPending { id: id.to_owned() })?;
+    match recv_json(&mut stream)? {
+        BrokerMsg::Ok => Ok(()),
         BrokerMsg::Denied { code, message } => bail!("[{code}] {message}"),
         _ => bail!("Unexpected broker response"),
     }

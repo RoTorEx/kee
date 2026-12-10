@@ -895,8 +895,8 @@ pub fn selected_values_mixed(
     password: &str,
 ) -> Result<Values> {
     ensure!(
-        !selection.is_empty() && selection.len() <= 12,
-        "Select one to twelve aliases"
+        !selection.is_empty() && selection.len() <= 24,
+        "Select one to twenty-four aliases"
     );
     extract_values_unchecked(config, selection, false, password)
 }

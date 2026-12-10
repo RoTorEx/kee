@@ -261,6 +261,231 @@ class BrokerAndHttpTests(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
 
+    def test_group_unlock_oauth2_refresh_stdin_body_and_binary_out(self):
+        with tempfile.TemporaryDirectory(prefix="kee-v050-e2e-", dir="/private/tmp") as tmp:
+            root = Path(tmp)
+            home = root / "kee-home"
+            home.mkdir(mode=0o700)
+            vault = root / "tech.kdbx"
+            master = f"master-{secrets.token_hex(12)}"
+            lin_key = f"lin_api_{secrets.token_hex(10)}"
+            cid = f"client-{secrets.token_hex(6)}.apps.googleusercontent.com"
+            csec = f"GOCSPX-{secrets.token_hex(10)}"
+            rtok = f"1//0g-{secrets.token_hex(12)}"
+            binary_blob = b"\x89PNG\r\n\x1a\nFAKE_DRIVE_FILE\x00\xff"
+
+            subprocess.run(
+                ["/Applications/KeePassXC.app/Contents/MacOS/keepassxc-cli", "db-create", "-p", str(vault)],
+                input=f"{master}\n{master}\n".encode(),
+                capture_output=True,
+                check=True,
+            )
+            for entry_name, secret_val in [
+                ("linear", lin_key),
+                ("google-cid", cid),
+                ("google-csec", csec),
+                ("google-rtok", rtok),
+            ]:
+                subprocess.run(
+                    ["/Applications/KeePassXC.app/Contents/MacOS/keepassxc-cli", "add", "-p", str(vault), entry_name],
+                    input=f"{master}\n{secret_val}\n".encode(),
+                    capture_output=True,
+                    check=True,
+                )
+
+            run_kee(home, "config", "--scope", "tech", "--database", str(vault))
+            seed = root / "seed.json"
+            seed.write_text(json.dumps({
+                "version": 1,
+                "database": str(vault),
+                "secrets": {
+                    "l": {"entry": "linear", "field": "Password", "env": "LIN", "description": "l"},
+                    "cid": {"entry": "google-cid", "field": "Password", "env": "CID", "description": "cid"},
+                    "csec": {"entry": "google-csec", "field": "Password", "env": "CSEC", "description": "csec"},
+                    "rtok": {"entry": "google-rtok", "field": "Password", "env": "RTOK", "description": "rtok"},
+                },
+            }))
+            pw_in = f"{master}\n".encode()
+            uuids = {}
+            for k in ["l", "cid", "csec", "rtok"]:
+                uuids[k] = run_kee(
+                    home, "read", "--catalog", str(seed), k, "--identify", "--password-stdin",
+                    input_bytes=pw_in,
+                ).stdout.decode().strip()
+
+            run_kee(home, "match", "linear-key", "--scope", "tech", "--entry-uuid", uuids["l"], "--field", "Password", "--env", "LINEAR_API_KEY", "--password-stdin", input_bytes=pw_in)
+            run_kee(home, "match", "google-client-id", "--scope", "tech", "--entry-uuid", uuids["cid"], "--field", "Password", "--env", "GOOGLE_CLIENT_ID", "--password-stdin", input_bytes=pw_in)
+            run_kee(home, "match", "google-client-secret", "--scope", "tech", "--entry-uuid", uuids["csec"], "--field", "Password", "--env", "GOOGLE_CLIENT_SECRET", "--password-stdin", input_bytes=pw_in)
+            run_kee(home, "match", "google-main", "--scope", "tech", "--entry-uuid", uuids["rtok"], "--field", "Password", "--env", "GOOGLE_MAIN_RT", "--password-stdin", input_bytes=pw_in)
+
+            # Verify new provider templates save cleanly
+            run_kee(home, "http", "init-template", "todoist", "--name", "real-todoist", "--alias", "linear-key")
+            run_kee(home, "http", "init-template", "notion", "--name", "real-notion", "--alias", "linear-key")
+            run_kee(home, "http", "init-template", "google-readonly", "--name", "real-google", "--alias", "google-main")
+
+            state = {"token_calls": 0, "last_linear_ct": None, "last_linear_body": None}
+
+            class MockServices(BaseHTTPRequestHandler):
+                def log_message(self, format, *args):
+                    pass
+
+                def do_POST(self):
+                    length = int(self.headers.get("Content-Length", "0"))
+                    raw = self.rfile.read(length).decode()
+                    if self.path == "/oauth/token":
+                        state["token_calls"] += 1
+                        assert f"refresh_token=" in raw
+                        tok = f"ya29_mock_access_{state['token_calls']}_{secrets.token_hex(4)}"
+                        state["last_access_token"] = tok
+                        body = json.dumps({"access_token": tok, "expires_in": 3600}).encode()
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.end_headers()
+                        self.wfile.write(body)
+                    elif self.path == "/graphql":
+                        assert self.headers.get("Authorization") == lin_key
+                        state["last_linear_ct"] = self.headers.get("Content-Type")
+                        state["last_linear_body"] = json.loads(raw)
+                        body = json.dumps({"data": {"viewer": {"name": "Alex"}}, "echo": lin_key}).encode()
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.end_headers()
+                        self.wfile.write(body)
+                    else:
+                        self.send_response(404)
+                        self.end_headers()
+
+                def do_GET(self):
+                    auth = self.headers.get("Authorization", "")
+                    assert auth == f"Bearer {state['last_access_token']}"
+                    if self.path.startswith("/drive/v3/files/file1"):
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/octet-stream")
+                        self.end_headers()
+                        self.wfile.write(binary_blob)
+                    else:
+                        body = json.dumps({
+                            "emailAddress": "alex@example.com",
+                            "echo_access": state["last_access_token"],
+                            "echo_refresh": rtok,
+                        }).encode()
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.end_headers()
+                        self.wfile.write(body)
+
+            server = HTTPServer(("127.0.0.1", 0), MockServices)
+            port = server.server_address[1]
+            srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+            srv_thread.start()
+
+            sock = home / "run/broker.sock"
+            proc = None
+            try:
+                (home / "http-profiles.json").write_text(json.dumps({
+                    "version": 1,
+                    "profiles": {
+                        "mock-linear": {
+                            "description": "Mock Linear GraphQL",
+                            "allowed_hosts": [f"127.0.0.1:{port}"],
+                            "allowed_methods": ["POST"],
+                            "allowed_path_prefixes": ["/graphql"],
+                            "inject": [{"target": "header", "alias": "linear-key", "name": "Authorization", "template": "{value}"}],
+                            "static_headers": {"Content-Type": "application/json"},
+                            "require_approval": "session",
+                            "allow_http_loopback": True,
+                        },
+                        "mock-google": {
+                            "description": "Mock Google OAuth2",
+                            "allowed_hosts": [f"127.0.0.1:{port}"],
+                            "allowed_methods": ["GET"],
+                            "allowed_path_prefixes": ["/gmail/v1/", "/drive/v3/"],
+                            "inject": [{
+                                "target": "oauth2_bearer",
+                                "client_id_alias": "google-client-id",
+                                "client_secret_alias": "google-client-secret",
+                                "refresh_token_alias": "google-main",
+                                "token_url": f"http://127.0.0.1:{port}/oauth/token",
+                                "allow_http_loopback": True,
+                            }],
+                            "require_approval": "session",
+                            "allow_http_loopback": True,
+                        },
+                    },
+                }))
+
+                # Create HTTP group via CLI
+                run_kee(home, "http", "group-set", "daily", "--profiles", "mock-linear,mock-google", "--description", "Daily workspace bundle")
+                groups = json.loads(run_kee(home, "http", "group-list", "--json").stdout.decode())
+                self.assertEqual(groups["daily"]["profiles"], ["mock-linear", "mock-google"])
+
+                # Start headless background broker
+                proc = subprocess.Popen(
+                    [BIN, "broker", "--user-mode", "--headless", "--socket", str(sock), "--ttl-seconds", "120"],
+                    env=dict(os.environ, KEE_HOME=str(home)),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                wait_for(sock.is_socket)
+
+                # Unlock ENTIRE daily group with 1 password via `kee broker unlock group:daily`
+                unlock = run_kee(home, "broker", "unlock", "group:daily", "--socket", str(sock), "--password-stdin", input_bytes=pw_in)
+                self.assertIn(b"group:daily (2 profiles)", unlock.stdout)
+
+                # 1. Call Linear with `--body -` (stdin) and static Content-Type header
+                gql = b'{"query":"{ viewer { name } }"}'
+                lin_res = run_kee(
+                    home, "http", "call", "mock-linear", "POST", f"http://127.0.0.1:{port}/graphql",
+                    "--body", "-", "--socket", str(sock),
+                    input_bytes=gql,
+                )
+                lin_json = json.loads(lin_res.stdout.decode())
+                self.assertEqual(lin_json["data"]["viewer"]["name"], "Alex")
+                self.assertEqual(lin_json["echo"], "[REDACTED_BY_KEE]")
+                self.assertEqual(state["last_linear_ct"], "application/json")
+                self.assertEqual(state["last_linear_body"]["query"], "{ viewer { name } }")
+
+                # 2. Call Google -> refreshes OAuth2 token once, caches in RAM, scrubs access + refresh tokens!
+                g1 = run_kee(home, "http", "call", "mock-google", "GET", f"http://127.0.0.1:{port}/gmail/v1/users/me/profile", "--socket", str(sock))
+                g1_json = json.loads(g1.stdout.decode())
+                self.assertEqual(g1_json["emailAddress"], "alex@example.com")
+                self.assertEqual(g1_json["echo_access"], "[REDACTED_BY_KEE]")
+                self.assertEqual(g1_json["echo_refresh"], "[REDACTED_BY_KEE]")
+                self.assertEqual(state["token_calls"], 1)
+
+                # 3. Second Google call downloads binary file via `--out` and hits RAM OAuth2 cache (still 1 /token call)
+                out_file = root / "downloaded.png"
+                g2 = run_kee(
+                    home, "http", "call", "mock-google", "GET", f"http://127.0.0.1:{port}/drive/v3/files/file1?alt=media",
+                    "--out", str(out_file), "--socket", str(sock),
+                )
+                receipt = json.loads(g2.stdout.decode())
+                self.assertEqual(receipt["status"], 200)
+                self.assertEqual(receipt["bytes"], len(binary_blob))
+                self.assertEqual(out_file.read_bytes(), binary_blob)
+                self.assertEqual(state["token_calls"], 1)
+
+                # 4. Locking broker clears leases AND OAuth2 cache; re-unlock triggers fresh /token call
+                run_kee(home, "broker", "lock", "--socket", str(sock))
+                run_kee(home, "broker", "unlock", "group:daily", "--socket", str(sock), "--password-stdin", input_bytes=pw_in)
+                run_kee(home, "http", "call", "mock-google", "GET", f"http://127.0.0.1:{port}/gmail/v1/users/me/profile", "--socket", str(sock))
+                self.assertEqual(state["token_calls"], 2)
+
+                # Audit log must never contain any secret values
+                audit_raw = (home / "audit.jsonl").read_text()
+                for secret in [master, lin_key, cid, csec, rtok, state["last_access_token"]]:
+                    self.assertNotIn(secret, audit_raw)
+            finally:
+                if proc is not None:
+                    proc.terminate()
+                    proc.wait(timeout=5)
+                    if proc.stdout:
+                        proc.stdout.close()
+                    if proc.stderr:
+                        proc.stderr.close()
+                server.shutdown()
+                server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

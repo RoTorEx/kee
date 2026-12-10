@@ -2,7 +2,7 @@ use crate::{
     audit::{EventRecord, Filter, Log},
     broker::{self, BrokerEngine, BrokerSnapshot, LeaseSummary, PendingRequest, PolicyBundle},
     config::{self, Config, Scope},
-    http_proxy::{self, HttpProfile},
+    http_proxy::{self, HttpGroup, HttpProfile},
     mappings::{self, Profile},
     read::{self, BindSource, Binding, Catalog, VaultEntryMeta, VaultOverview},
     session::desktop::Desktop,
@@ -134,6 +134,7 @@ enum RequestRow {
 
 #[derive(Clone)]
 enum PolicyRow {
+    Group { name: String, group: HttpGroup },
     Http { name: String, profile: HttpProfile },
     Service { name: String, profile: Profile },
     Vps { name: String, target: VpsTarget },
@@ -203,11 +204,11 @@ struct AppState {
     user_mode: bool,
     policy_dir: PathBuf,
     socket_path: PathBuf,
-    embedded_broker: bool,
     snapshot: Option<BrokerSnapshot>,
     catalog: Option<Catalog>,
     service_profiles: BTreeMap<String, Profile>,
     http_profiles: BTreeMap<String, HttpProfile>,
+    http_groups: BTreeMap<String, HttpGroup>,
     vps_targets: BTreeMap<String, VpsTarget>,
     events: Vec<EventRecord>,
     vault_overview: Option<VaultOverview>,
@@ -228,23 +229,18 @@ struct AppState {
 }
 
 impl AppState {
-    fn new(
-        policy_dir: PathBuf,
-        socket_path: PathBuf,
-        user_mode: bool,
-        embedded_broker: bool,
-    ) -> Self {
+    fn new(policy_dir: PathBuf, socket_path: PathBuf, user_mode: bool) -> Self {
         Self {
             tab: Tab::Requests,
             scope: Scope::Tech,
             user_mode,
             policy_dir,
             socket_path,
-            embedded_broker,
             snapshot: None,
             catalog: None,
             service_profiles: BTreeMap::new(),
             http_profiles: BTreeMap::new(),
+            http_groups: BTreeMap::new(),
             vps_targets: BTreeMap::new(),
             events: Vec::new(),
             vault_overview: None,
@@ -274,7 +270,10 @@ impl AppState {
         let catalog_path = self.active_catalog_path();
         self.catalog = catalog_path.and_then(|p| Catalog::load(&p).ok());
         self.service_profiles = mappings::profiles_from(&self.policy_dir).unwrap_or_default();
-        self.http_profiles = http_proxy::profiles_from(&self.policy_dir).unwrap_or_default();
+        let (http_profiles, http_groups) =
+            http_proxy::profiles_and_groups_from(&self.policy_dir).unwrap_or_default();
+        self.http_profiles = http_profiles;
+        self.http_groups = http_groups;
         self.vps_targets = transfer::targets_from(&self.policy_dir).unwrap_or_default();
         if let Ok(log) = Log::local()
             && let Ok(mut records) = log.read_filtered(&Filter {
@@ -318,6 +317,12 @@ impl AppState {
 
     fn policy_rows(&self) -> Vec<PolicyRow> {
         let mut rows = Vec::new();
+        for (name, group) in &self.http_groups {
+            rows.push(PolicyRow::Group {
+                name: name.clone(),
+                group: group.clone(),
+            });
+        }
         for (name, profile) in &self.http_profiles {
             rows.push(PolicyRow::Http {
                 name: name.clone(),
@@ -659,7 +664,8 @@ fn render_requests_tab(
             ));
             right.push(String::new());
             right.push(format!(
-                "Configured  {} HTTP · {} service · {} VPS",
+                "Configured  {} group · {} HTTP · {} service · {} VPS",
+                state.http_groups.len(),
                 state.http_profiles.len(),
                 state.service_profiles.len(),
                 state.vps_targets.len()
@@ -725,7 +731,7 @@ fn render_requests_tab(
                     right.push(format!("Action      {}", p.detail));
                     right.push(format!("Aliases     {}", p.aliases.join(", ")));
                     right.push(String::new());
-                    if state.embedded_broker {
+                    if state.snapshot.is_some() {
                         right.push(format!(
                             "{} Approve (unlock)    {} Deny",
                             style("[a]").green().bold(),
@@ -734,7 +740,7 @@ fn render_requests_tab(
                     } else {
                         right.push(format!(
                             "{}",
-                            style("Attached read-only: approve in the broker console or run `kee ui` standalone.").dim()
+                            style("Broker offline: start `kee broker --user-mode` first.").dim()
                         ));
                     }
                 }
@@ -821,6 +827,29 @@ fn render_policies_tab(
                 style(" ")
             };
             let line = match row {
+                PolicyRow::Group { name, group } => {
+                    let total = group.profiles.len();
+                    let active_count = state.snapshot.as_ref().map_or(0, |s| {
+                        group
+                            .profiles
+                            .iter()
+                            .filter(|p| s.leases.iter().any(|l| l.key == format!("http:{p}")))
+                            .count()
+                    });
+                    let dot = if total > 0 && active_count == total {
+                        style("●").green()
+                    } else if active_count > 0 {
+                        style("◐").yellow()
+                    } else {
+                        style("○").dim()
+                    };
+                    let tag = style("GRP ").green().bold();
+                    let label = if sel { style(name).bold() } else { style(name) };
+                    format!(
+                        "{ptr} {dot} {tag}  {label}  {}",
+                        style(format!("({active_count}/{total})")).dim()
+                    )
+                }
                 PolicyRow::Http { name, .. } => {
                     let active = state
                         .snapshot
@@ -859,6 +888,41 @@ fn render_policies_tab(
 
         if let Some(selected) = rows.get(state.sel_policies) {
             match selected {
+                PolicyRow::Group { name, group } => {
+                    right.push(format!(
+                        "{}  {}",
+                        style("HTTP PROFILE GROUP").bold().green(),
+                        name
+                    ));
+                    right.push(String::new());
+                    right.push(group.description.clone());
+                    right.push(String::new());
+                    right.push(format!("{}", style("MEMBER PROFILES").bold().dim()));
+                    for member in &group.profiles {
+                        let active = state.snapshot.as_ref().is_some_and(|s| {
+                            s.leases.iter().any(|l| l.key == format!("http:{member}"))
+                        });
+                        let dot = if active {
+                            style("●").green()
+                        } else {
+                            style("○").dim()
+                        };
+                        let hosts = state
+                            .http_profiles
+                            .get(member)
+                            .map(|p| p.allowed_hosts.join(", "))
+                            .unwrap_or_default();
+                        right.push(format!("  {dot} {member}  {}", style(hosts).dim()));
+                    }
+                    if state.snapshot.is_some() {
+                        right.push(String::new());
+                        right.push(format!(
+                            "{} Unlock all {} profiles (1 password)",
+                            style("[a]").green().bold(),
+                            group.profiles.len()
+                        ));
+                    }
+                }
                 PolicyRow::Http { name, profile } => {
                     right.push(format!(
                         "{}  {}",
@@ -883,7 +947,7 @@ fn render_policies_tab(
                     for inj in &profile.inject {
                         right.push(format!("  · {}", inj.summary()));
                     }
-                    if state.embedded_broker {
+                    if state.snapshot.is_some() {
                         right.push(String::new());
                         right.push(format!(
                             "{} Pre-unlock this HTTP profile",
@@ -916,7 +980,7 @@ fn render_policies_tab(
                     for alias in &profile.aliases {
                         right.push(format!("  · {alias}"));
                     }
-                    if state.embedded_broker {
+                    if state.snapshot.is_some() {
                         right.push(String::new());
                         right.push(format!(
                             "{} Pre-unlock this service profile",
@@ -1493,26 +1557,39 @@ fn handle_key(
                     let pw = Zeroizing::new(input.to_string());
                     match target {
                         PasswordTarget::ApprovePending { id } => {
+                            let id = id.clone();
+                            let tx = tx.clone();
+                            state.set_toast("Unlocking vault…", false);
                             if let Some(eng) = engine {
                                 let eng = Arc::clone(eng);
-                                let id = id.clone();
-                                let tx = tx.clone();
-                                state.set_toast("Unlocking vault…", false);
                                 thread::spawn(move || {
                                     let res = eng.approve_pending(&id, &pw);
+                                    let _ = tx.send(AsyncOutcome::Approve(res));
+                                });
+                            } else {
+                                let sock = state.socket_path.clone();
+                                thread::spawn(move || {
+                                    let res = broker::client_approve_pending(&sock, &id, &pw);
                                     let _ = tx.send(AsyncOutcome::Approve(res));
                                 });
                             }
                         }
                         PasswordTarget::ApproveProfile { kind, profile } => {
+                            let kind = kind.clone();
+                            let profile = profile.clone();
+                            let tx = tx.clone();
+                            state.set_toast("Unlocking vault…", false);
                             if let Some(eng) = engine {
                                 let eng = Arc::clone(eng);
-                                let kind = kind.clone();
-                                let profile = profile.clone();
-                                let tx = tx.clone();
-                                state.set_toast("Unlocking vault…", false);
                                 thread::spawn(move || {
                                     let res = eng.approve_profile(&kind, &profile, &pw, None);
+                                    let _ = tx.send(AsyncOutcome::Approve(res));
+                                });
+                            } else {
+                                let sock = state.socket_path.clone();
+                                thread::spawn(move || {
+                                    let res =
+                                        broker::client_approve(&sock, &kind, &profile, &pw, None);
                                     let _ = tx.send(AsyncOutcome::Approve(res));
                                 });
                             }
@@ -1767,7 +1844,7 @@ fn handle_key(
                     if let Some(RequestRow::Pending(p)) =
                         state.request_rows().get(state.sel_requests).cloned()
                     {
-                        if state.embedded_broker {
+                        if state.snapshot.is_some() {
                             state.modal = Some(Modal::Password {
                                 title: format!("Approve {}:{}", p.kind, p.profile),
                                 subtitle: format!(
@@ -1779,19 +1856,20 @@ fn handle_key(
                                 cursor: 0,
                             });
                         } else {
-                            state.set_toast(
-                                "Attached to external broker: approve in broker terminal",
-                                true,
-                            );
+                            state.set_toast("Broker offline", true);
                         }
                     }
                 }
                 KeyCode::Char('d') => {
                     if let Some(RequestRow::Pending(p)) =
                         state.request_rows().get(state.sel_requests).cloned()
-                        && let Some(eng) = engine
                     {
-                        match eng.deny_pending(&p.id) {
+                        let res = if let Some(eng) = engine {
+                            eng.deny_pending(&p.id)
+                        } else {
+                            broker::client_deny_pending(&state.socket_path, &p.id)
+                        };
+                        match res {
                             Ok(()) => {
                                 state.set_toast(format!("Denied {}:{}", p.kind, p.profile), false);
                                 state.refresh(engine);
@@ -1835,8 +1913,24 @@ fn handle_key(
                 _ => {}
             },
             Tab::Policies => {
-                if key.code == KeyCode::Char('a') && state.embedded_broker {
+                if key.code == KeyCode::Char('a') && state.snapshot.is_some() {
                     match state.policy_rows().get(state.sel_policies).cloned() {
+                        Some(PolicyRow::Group { name, group }) => {
+                            state.modal = Some(Modal::Password {
+                                title: format!("Unlock HTTP group '{name}'"),
+                                subtitle: format!(
+                                    "{} profiles: {}",
+                                    group.profiles.len(),
+                                    group.profiles.join(", ")
+                                ),
+                                target: PasswordTarget::ApproveProfile {
+                                    kind: "group".into(),
+                                    profile: name,
+                                },
+                                input: Zeroizing::new(String::new()),
+                                cursor: 0,
+                            });
+                        }
                         Some(PolicyRow::Http { name, profile }) => {
                             state.modal = Some(Modal::Password {
                                 title: format!("Unlock HTTP profile '{name}'"),
@@ -2021,12 +2115,7 @@ pub fn run(
         embedded_engine = Some(eng);
     }
 
-    let mut state = AppState::new(
-        dir,
-        socket_path.clone(),
-        effective_user_mode,
-        embedded_engine.is_some(),
-    );
+    let mut state = AppState::new(dir, socket_path.clone(), effective_user_mode);
     state.refresh(embedded_engine.as_ref());
 
     let _raw = RawMode::enter()?;
@@ -2121,7 +2210,6 @@ mod tests {
         let mut state = AppState::new(
             PathBuf::from("/tmp/nonexistent-kee"),
             PathBuf::from("/tmp/nonexistent-kee/run/broker.sock"),
-            true,
             true,
         );
         for tab in Tab::ALL {

@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+- Add declarative HTTP profile groups (`groups` in `http-profiles.json`, `kee http group-set`, `kee http group-list`, and `GRP` rows in `kee ui`) so unlocking a bundle like `group:daily` decrypts `TECH.kdbx` once and issues per-profile `mlock` leases for all member profiles together.
+- Add `kee broker unlock <group|http|service>:<name>` and remote approve/deny over the owner-only broker socket so background LaunchAgent (`--headless`) brokers can be unlocked from the CLI or an attached `kee ui` without restarting.
+- Enable macOS desktop sleep/screen-lock monitoring in `--headless` LaunchAgent mode whenever an Aqua GUI session is present so RAM leases and cached OAuth2 access tokens are wiped automatically on Mac lock/sleep.
+- Add native OAuth2 refresh-token support (`target: "oauth2_bearer"`) inside `kee http` with RAM-cached access tokens (wiped on lock/expiry), scrubbing of `client_secret`, `refresh_token`, and `access_token`, `static_headers` defaults, and `kee oauth google` loopback PKCE setup saving refresh tokens directly into `TECH.kdbx`.
+- Add built-in `kee http init-template` providers for `todoist`, `notion`, `google`, and `google-readonly`, plus `--body -` (stdin), `--body-file PATH`, and `--out PATH` binary download support on `kee http call`.
+- Document the simplified `kee v0.5.0` architecture (`docs/architecture.html`) and record Protected Mode hardening in `docs/roadmap.md`.
+
 ## [0.4.1] - 2026-12-10
 
 

@@ -17,11 +17,12 @@ use kee::{
     audit::{self, Attempt},
     broker,
     config::{self, Config, Scope},
-    http_proxy, mappings, read, transfer, ui, vault,
+    http_proxy, mappings, oauth, read, transfer, ui, vault,
 };
 use std::{
     ffi::OsString,
-    io::{self, Write},
+    fs,
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -157,6 +158,11 @@ enum Commands {
     Http {
         #[command(subcommand)]
         action: HttpAction,
+    },
+    /// Run a local browser OAuth2 login and store the refresh token directly in TECH.kdbx
+    Oauth {
+        #[command(subcommand)]
+        action: OauthAction,
     },
     /// Inspect protected installation, approve binaries, and generate install/launchd setup
     #[cfg(target_os = "macos")]
@@ -339,6 +345,19 @@ enum BrokerAction {
         #[arg(long)]
         json: bool,
     },
+    /// Unlock a profile or group on a running broker (`group:daily`, `http:cf-read`, `service:name`)
+    Unlock {
+        /// Target to unlock: `group:<name>`, `http:<name>`, or `service:<name>`
+        target: String,
+        #[arg(long)]
+        socket: Option<PathBuf>,
+        /// Optional lease TTL override, in seconds
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=broker::MAX_TTL_SECONDS))]
+        ttl_seconds: Option<u64>,
+        /// Explicit private-stdin automation; never put passwords in shell commands
+        #[arg(long)]
+        password_stdin: bool,
+    },
     /// Lock one active lease (e.g. http:cloudflare) or all leases on a running broker
     Lock {
         #[arg(long)]
@@ -346,6 +365,45 @@ enum BrokerAction {
         /// Specific lease key (`service:<name>` or `http:<name>`); omit to lock all
         #[arg(long)]
         key: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum OauthAction {
+    /// Authorize a Google account (Gmail/Calendar/Drive) via loopback PKCE and save its refresh token in TECH.kdbx
+    Google {
+        /// Alias name to bind in access.json (e.g. google-personal)
+        #[arg(long)]
+        alias: String,
+        /// Optional HTTP profile name to create in http-profiles.json (e.g. google-personal)
+        #[arg(long)]
+        profile: Option<String>,
+        /// Services to request (comma-separated or repeatable: gmail, calendar, drive)
+        #[arg(long = "services", value_delimiter = ',')]
+        services: Vec<String>,
+        /// Request read-only Google scopes and generate a GET-only HTTP profile
+        #[arg(long)]
+        readonly: bool,
+        /// Print the consent URL instead of opening the browser automatically
+        #[arg(long)]
+        no_browser: bool,
+        /// Access catalog alias for the Google OAuth desktop client_id
+        #[arg(long, default_value = "google-client-id")]
+        client_id_alias: String,
+        /// Access catalog alias for the Google OAuth desktop client_secret
+        #[arg(long, default_value = "google-client-secret")]
+        client_secret_alias: String,
+        /// Custom KeePass entry title (defaults to `Google OAuth · <email>`)
+        #[arg(long)]
+        title: Option<String>,
+        /// Replace an existing alias binding in access.json
+        #[arg(long)]
+        replace: bool,
+        /// Explicit private-stdin password automation
+        #[arg(long)]
+        password_stdin: bool,
+        #[arg(long)]
+        policy_dir: Option<PathBuf>,
     },
 }
 
@@ -358,19 +416,45 @@ enum HttpAction {
         #[arg(long)]
         json: bool,
     },
+    /// List configured HTTP profile groups
+    GroupList {
+        #[arg(long)]
+        policy_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create or update an HTTP profile group (unlocks all member profiles with 1 password)
+    GroupSet {
+        /// Group name (e.g. daily)
+        name: String,
+        /// Member HTTP profile names (comma-separated or repeatable)
+        #[arg(long = "profiles", value_delimiter = ',', required = true)]
+        profiles: Vec<String>,
+        /// Human-readable group description
+        #[arg(long)]
+        description: Option<String>,
+        #[arg(long)]
+        policy_dir: Option<PathBuf>,
+    },
     /// Create a starter HTTP profile from a built-in provider template
     InitTemplate {
-        /// Provider template: cloudflare, cloudflare-write, porkbun, hetzner, github, linear, openrouter
+        /// Provider: cloudflare, cloudflare-write, porkbun, hetzner, github, linear, todoist, notion, google, google-readonly, openrouter
         provider: String,
         /// Profile name to save in http-profiles.json
         #[arg(long)]
         name: String,
-        /// Primary credential alias in access.json
+        /// Primary credential alias in access.json (refresh_token alias for google templates)
         #[arg(long)]
         alias: String,
         /// Secondary alias (required for porkbun secret API key)
         #[arg(long)]
         second_alias: Option<String>,
+        /// OAuth2 client_id alias (for google / google-readonly templates; defaults to google-client-id)
+        #[arg(long)]
+        client_id_alias: Option<String>,
+        /// OAuth2 client_secret alias (for google / google-readonly templates; defaults to google-client-secret)
+        #[arg(long)]
+        client_secret_alias: Option<String>,
         #[arg(long)]
         policy_dir: Option<PathBuf>,
     },
@@ -385,9 +469,15 @@ enum HttpAction {
         /// Extra request header (`Name: Value`), repeatable
         #[arg(short = 'H', long = "header")]
         headers: Vec<String>,
-        /// Request body string (for JSON injection profiles, must be a JSON object)
-        #[arg(long)]
+        /// Request body string, or `-` to read raw bytes from stdin
+        #[arg(long, conflicts_with = "body_file")]
         body: Option<String>,
+        /// Read raw request body bytes from a local file
+        #[arg(long, conflicts_with = "body")]
+        body_file: Option<PathBuf>,
+        /// Write raw response body bytes to a file and print a JSON receipt to stdout
+        #[arg(long)]
+        out: Option<PathBuf>,
         /// Broker socket path (auto-detected if omitted)
         #[arg(long)]
         socket: Option<PathBuf>,
@@ -649,6 +739,24 @@ fn run() -> Result<()> {
                     }
                 }
             }
+            Some(BrokerAction::Unlock {
+                target,
+                socket: s,
+                ttl_seconds: ttl_override,
+                password_stdin,
+            }) => {
+                read::disable_core_dumps()?;
+                let path = match s.or(socket) {
+                    Some(p) => p,
+                    None => broker::auto_socket()?,
+                };
+                let (kind, name) = target.split_once(':').context(
+                    "Target must use `group:<name>`, `http:<name>`, or `service:<name>`",
+                )?;
+                let password = read::prompt(password_stdin)?;
+                let unlocked = broker::client_approve(&path, kind, name, &password, ttl_override)?;
+                println!("Unlocked {unlocked}");
+            }
             Some(BrokerAction::Lock { socket: s, key }) => {
                 let path = match s.or(socket) {
                     Some(p) => p,
@@ -686,21 +794,59 @@ fn run() -> Result<()> {
             )?;
             std::process::exit(code);
         }
+        Commands::Oauth { action } => match action {
+            OauthAction::Google {
+                alias,
+                profile,
+                services,
+                readonly,
+                no_browser,
+                client_id_alias,
+                client_secret_alias,
+                title,
+                replace,
+                password_stdin,
+                policy_dir,
+            } => oauth::run_google_oauth(oauth::GoogleOAuthOpts {
+                alias,
+                profile,
+                services,
+                readonly,
+                no_browser,
+                client_id_alias,
+                client_secret_alias,
+                title,
+                replace,
+                password_stdin,
+                policy_dir,
+            })?,
+        },
         Commands::Http { action } => match action {
             HttpAction::List { policy_dir, json } => {
                 let dir = match policy_dir {
                     Some(p) => p,
                     None => config::state_dir()?,
                 };
-                let profiles = http_proxy::profiles_from(&dir)?;
+                let (profiles, groups) = http_proxy::profiles_and_groups_from(&dir)?;
                 if json {
                     println!("{}", serde_json::to_string_pretty(&profiles)?);
-                } else if profiles.is_empty() {
+                } else if profiles.is_empty() && groups.is_empty() {
                     println!(
                         "No HTTP capability profiles configured in {}",
                         dir.display()
                     );
                 } else {
+                    if !groups.is_empty() {
+                        println!("Groups:");
+                        for (name, g) in &groups {
+                            println!(
+                                "  group:{name} · {} · profiles=[{}]",
+                                g.description,
+                                g.profiles.join(", ")
+                            );
+                        }
+                        println!();
+                    }
                     for (name, p) in &profiles {
                         println!(
                             "{name} · {} · hosts=[{}] · methods=[{}]",
@@ -714,19 +860,72 @@ fn run() -> Result<()> {
                     }
                 }
             }
-            HttpAction::InitTemplate {
-                provider,
+            HttpAction::GroupList { policy_dir, json } => {
+                let dir = match policy_dir {
+                    Some(p) => p,
+                    None => config::state_dir()?,
+                };
+                let groups = http_proxy::groups_from(&dir)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&groups)?);
+                } else if groups.is_empty() {
+                    println!("No HTTP profile groups configured in {}", dir.display());
+                } else {
+                    for (name, g) in &groups {
+                        println!(
+                            "group:{name} · {} · profiles=[{}]",
+                            g.description,
+                            g.profiles.join(", ")
+                        );
+                    }
+                }
+            }
+            HttpAction::GroupSet {
                 name,
-                alias,
-                second_alias,
+                profiles,
+                description,
                 policy_dir,
             } => {
                 let dir = match policy_dir {
                     Some(p) => p,
                     None => config::state_dir()?,
                 };
-                let profile =
-                    http_proxy::template_profile(&provider, &alias, second_alias.as_deref())?;
+                let desc = description
+                    .unwrap_or_else(|| format!("HTTP profile bundle ({})", profiles.join(", ")));
+                let path = http_proxy::save_group(
+                    &dir,
+                    &name,
+                    http_proxy::HttpGroup {
+                        description: desc,
+                        profiles: profiles.clone(),
+                    },
+                )?;
+                println!(
+                    "Saved HTTP group 'group:{name}' ({}) to {}",
+                    profiles.join(", "),
+                    path.display()
+                );
+            }
+            HttpAction::InitTemplate {
+                provider,
+                name,
+                alias,
+                second_alias,
+                client_id_alias,
+                client_secret_alias,
+                policy_dir,
+            } => {
+                let dir = match policy_dir {
+                    Some(p) => p,
+                    None => config::state_dir()?,
+                };
+                let profile = http_proxy::template_profile_opts(
+                    &provider,
+                    &alias,
+                    second_alias.as_deref(),
+                    client_id_alias.as_deref(),
+                    client_secret_alias.as_deref(),
+                )?;
                 let path = http_proxy::save_profile(&dir, &name, profile)?;
                 println!(
                     "Saved HTTP profile '{name}' ({provider}) to {}",
@@ -739,12 +938,18 @@ fn run() -> Result<()> {
                 url,
                 headers,
                 body,
+                body_file,
+                out,
                 socket,
                 policy_dir,
                 terminal,
                 password_stdin,
             } => {
                 read::disable_core_dumps()?;
+                ensure!(
+                    !(body.as_deref() == Some("-") && password_stdin),
+                    "Cannot combine --body - with --password-stdin"
+                );
                 let parsed_headers = headers
                     .into_iter()
                     .map(|raw| {
@@ -754,11 +959,26 @@ fn run() -> Result<()> {
                         Ok((k.trim().to_owned(), v.trim().to_owned()))
                     })
                     .collect::<Result<Vec<_>>>()?;
+                let body_bytes = match (body, body_file) {
+                    (Some(raw), None) if raw == "-" => {
+                        let mut buf = Vec::new();
+                        io::stdin()
+                            .read_to_end(&mut buf)
+                            .context("Cannot read HTTP request body from stdin")?;
+                        Some(buf)
+                    }
+                    (Some(raw), None) => Some(raw.into_bytes()),
+                    (None, Some(path)) => Some(
+                        fs::read(&path)
+                            .with_context(|| format!("Cannot read body file {}", path.display()))?,
+                    ),
+                    _ => None,
+                };
                 let req = http_proxy::HttpRequest {
                     method: method.to_ascii_uppercase(),
                     url,
                     headers: parsed_headers,
-                    body: body.map(String::into_bytes),
+                    body: body_bytes,
                 };
                 let use_standalone = terminal || password_stdin || policy_dir.is_some();
                 let response = if !use_standalone {
@@ -829,10 +1049,30 @@ fn run() -> Result<()> {
                         response.scrubbed_count
                     );
                 }
-                io::stdout().write_all(&response.body)?;
-                if !(200..300).contains(&response.status) {
-                    eprintln!("\nHTTP status: {}", response.status);
-                    std::process::exit(1);
+                if let Some(out_path) = out {
+                    if !(200..300).contains(&response.status) {
+                        io::stderr().write_all(&response.body)?;
+                        eprintln!("\nHTTP status: {}", response.status);
+                        std::process::exit(1);
+                    }
+                    fs::write(&out_path, &response.body).with_context(|| {
+                        format!("Cannot write HTTP response to {}", out_path.display())
+                    })?;
+                    println!(
+                        "{}",
+                        serde_json::to_string(&serde_json::json!({
+                            "status": response.status,
+                            "saved_to": out_path.display().to_string(),
+                            "bytes": response.body.len(),
+                            "scrubbed": response.scrubbed_count,
+                        }))?
+                    );
+                } else {
+                    io::stdout().write_all(&response.body)?;
+                    if !(200..300).contains(&response.status) {
+                        eprintln!("\nHTTP status: {}", response.status);
+                        std::process::exit(1);
+                    }
                 }
             }
         },

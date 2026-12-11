@@ -191,6 +191,76 @@ pub fn edit_window(value: &str, cursor: usize, width: usize) -> (String, usize) 
     )
 }
 
+pub fn pick_numbered(title: &str, items: &[(String, String)]) -> Result<Option<usize>> {
+    let mut frame = Frame::open()?;
+    let mut selected = 0usize;
+    let header = vec![
+        String::new(),
+        format!(
+            "{INDENT}{}  {}",
+            style("Kee").bold().cyan(),
+            style(title).bold()
+        ),
+        format!("{INDENT}{}", style("─".repeat(56)).dim()),
+        String::new(),
+    ];
+    let footer = vec![
+        String::new(),
+        format!(
+            "{INDENT}{}",
+            style("1-9 Instant pick · ↑↓ Move · Enter Select · Esc Cancel").dim()
+        ),
+    ];
+    loop {
+        let mut body = Vec::with_capacity(items.len());
+        for (i, (name, detail)) in items.iter().enumerate() {
+            let num = i + 1;
+            let ptr = if i == selected {
+                style("›").cyan().bold()
+            } else {
+                style(" ")
+            };
+            let badge = style(format!("{num}")).cyan().bold();
+            let label = if i == selected {
+                style(format!("{name:<12}")).bold()
+            } else {
+                style(format!("{name:<12}"))
+            };
+            body.push(format!(
+                "{INDENT}{ptr} {badge}  {label}  {}",
+                style(one_line(detail)).dim()
+            ));
+        }
+        frame.draw(&header, &body, &footer, selected, None)?;
+        match event::read()? {
+            Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => return Ok(None),
+                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    return Ok(None);
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    selected = selected.saturating_sub(1);
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    if selected + 1 < items.len() {
+                        selected += 1;
+                    }
+                }
+                KeyCode::Enter if !items.is_empty() => return Ok(Some(selected)),
+                KeyCode::Char(ch) if ch.is_ascii_digit() && ch != '0' => {
+                    let idx = (ch as u8 - b'1') as usize;
+                    if idx < items.len() {
+                        return Ok(Some(idx));
+                    }
+                }
+                _ => {}
+            },
+            Event::Resize(_, _) => {}
+            _ => {}
+        }
+    }
+}
+
 pub fn pick(
     header: &[String],
     labels: &[&str],

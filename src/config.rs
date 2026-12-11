@@ -1,9 +1,10 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use clap::ValueEnum;
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{
+    collections::BTreeMap,
     fmt, fs, io,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
@@ -207,6 +208,125 @@ pub fn release_repo() -> Result<String> {
     Ok(repo.to_owned())
 }
 
+#[derive(Clone)]
+pub struct NamedVault {
+    pub name: String,
+    pub config: Config,
+}
+
+pub fn valid_vault_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+        && name.as_bytes()[0].is_ascii_alphabetic()
+}
+
+pub fn list_vaults() -> Result<Vec<NamedVault>> {
+    list_vaults_from(&state_dir()?)
+}
+
+pub fn list_vaults_from(dir: &Path) -> Result<Vec<NamedVault>> {
+    let document = config_document_from(dir)?;
+    let Some(scopes) = document.get("scopes").and_then(Value::as_object) else {
+        return Ok(Vec::new());
+    };
+    let mut parsed: BTreeMap<String, Config> = BTreeMap::new();
+    for (raw_name, value) in scopes {
+        let canonical = match raw_name.as_str() {
+            "one" if !scopes.contains_key("life") => "life",
+            "rest" if !scopes.contains_key("tech") => "tech",
+            other => other,
+        };
+        if let Ok(cfg) = serde_json::from_value::<Config>(value.clone()) {
+            parsed.insert(canonical.to_owned(), cfg);
+        }
+    }
+    let mut order: Vec<String> = Vec::new();
+    if let Some(custom) = document.get("vault_order").and_then(Value::as_array) {
+        for item in custom {
+            if let Some(name) = item.as_str()
+                && parsed.contains_key(name)
+                && !order.iter().any(|existing| existing == name)
+            {
+                order.push(name.to_owned());
+            }
+        }
+    }
+    for default_name in ["life", "tech"] {
+        if parsed.contains_key(default_name) && !order.iter().any(|n| n == default_name) {
+            order.push(default_name.to_owned());
+        }
+    }
+    for name in parsed.keys() {
+        if !order.iter().any(|existing| existing == name) {
+            order.push(name.clone());
+        }
+    }
+    Ok(order
+        .into_iter()
+        .filter_map(|name| {
+            parsed
+                .remove(&name)
+                .map(|config| NamedVault { name, config })
+        })
+        .collect())
+}
+
+pub fn resolve_vault(target: &str) -> Result<NamedVault> {
+    resolve_vault_from(&state_dir()?, target)
+}
+
+pub fn resolve_vault_from(dir: &Path, target: &str) -> Result<NamedVault> {
+    let vaults = list_vaults_from(dir)?;
+    ensure!(
+        !vaults.is_empty(),
+        "No databases configured yet. Run: kee config --scope life --database /path/to/LIFE.kdbx"
+    );
+    let trimmed = target.trim();
+    if let Ok(num) = trimmed.parse::<usize>() {
+        if num >= 1 && num <= vaults.len() {
+            return Ok(vaults[num - 1].clone());
+        }
+        let summary = vaults
+            .iter()
+            .enumerate()
+            .map(|(i, v)| format!("{} {}", i + 1, v.name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        bail!("Database #{num} does not exist. Configured: {summary}");
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(exact) = vaults.iter().find(|v| v.name == lower) {
+        return Ok(exact.clone());
+    }
+    let matches: Vec<&NamedVault> = vaults
+        .iter()
+        .filter(|v| v.name.starts_with(&lower))
+        .collect();
+    match matches.as_slice() {
+        [only] => Ok((*only).clone()),
+        [] => {
+            let summary = vaults
+                .iter()
+                .enumerate()
+                .map(|(i, v)| format!("{} {}", i + 1, v.name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            bail!("Unknown database '{trimmed}'. Configured: {summary}");
+        }
+        many => {
+            let names = many
+                .iter()
+                .map(|v| v.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            bail!("Ambiguous database prefix '{trimmed}': matches {names}");
+        }
+    }
+}
+
 impl Config {
     pub fn load(scope: Scope) -> Result<Self> {
         Self::load_from(&state_dir()?, scope)
@@ -245,6 +365,19 @@ impl Config {
     }
 
     pub fn save(&mut self, scope: Scope) -> Result<()> {
+        self.save_named_with_legacy(scope.label(), Some(scope.previous_label()))
+    }
+
+    pub fn save_named(&mut self, name: &str) -> Result<()> {
+        let lower = name.trim().to_ascii_lowercase();
+        ensure!(
+            valid_vault_name(&lower),
+            "Vault name must start with a letter and use lowercase letters, digits, '-' or '_'"
+        );
+        self.save_named_with_legacy(&lower, None)
+    }
+
+    fn save_named_with_legacy(&mut self, name: &str, legacy: Option<&str>) -> Result<()> {
         self.validate()?;
         self.database = self.database.canonicalize()?;
         if let Some(path) = &self.key_file {
@@ -266,12 +399,47 @@ impl Config {
             .or_insert_with(|| Value::Object(Map::new()))
             .as_object_mut()
             .context("Invalid database scopes configuration")?;
-        scopes.insert(scope.label().into(), serde_json::to_value(&*self)?);
-        scopes.remove(scope.previous_label());
+        scopes.insert(name.into(), serde_json::to_value(&*self)?);
+        if let Some(old) = legacy {
+            scopes.remove(old);
+        }
         let mut file = tempfile::NamedTempFile::new_in(&dir)?;
         serde_json::to_writer_pretty(&mut file, &document)?;
         file.as_file().sync_all()?;
         file.persist(dir.join("config.json"))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_ordered_vaults_by_number_name_and_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let doc = serde_json::json!({
+            "scopes": {
+                "thira": { "database": "/tmp/thira.kdbx" },
+                "tech": { "database": "/tmp/TECH.kdbx" },
+                "life": { "database": "/tmp/LIFE.kdbx" },
+                "aveni": { "database": "/tmp/aveni.kdbx" }
+            }
+        });
+        fs::write(dir.path().join("config.json"), doc.to_string()).unwrap();
+
+        let vaults = list_vaults_from(dir.path()).unwrap();
+        let names: Vec<&str> = vaults.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, vec!["life", "tech", "aveni", "thira"]);
+
+        assert_eq!(resolve_vault_from(dir.path(), "1").unwrap().name, "life");
+        assert_eq!(resolve_vault_from(dir.path(), "2").unwrap().name, "tech");
+        assert_eq!(resolve_vault_from(dir.path(), "3").unwrap().name, "aveni");
+        assert_eq!(resolve_vault_from(dir.path(), "l").unwrap().name, "life");
+        assert_eq!(resolve_vault_from(dir.path(), "av").unwrap().name, "aveni");
+        assert_eq!(resolve_vault_from(dir.path(), "tech").unwrap().name, "tech");
+        // Ambiguous 't' matches tech and thira
+        assert!(resolve_vault_from(dir.path(), "t").is_err());
+        assert!(resolve_vault_from(dir.path(), "9").is_err());
     }
 }

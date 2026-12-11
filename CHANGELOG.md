@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Add Hop-style database selection to `kee add`: `kee add 1` / `kee add 2` / `kee add life` / `kee add l` jump straight into the target vault, and plain `kee add` opens an instant 1-keystroke numbered picker (`1-9` or `↑↓` + `Enter`).
+- Support an extensible list of named vaults in `config.json` via `kee config --vault <name> --database <path>` and `kee config --list` (default ordering: `1 life`, `2 tech`, then any additional vaults alphabetically; broker and agents stay strictly isolated to `tech`).
+
 ## [0.5.1] - 2026-12-10
 
 

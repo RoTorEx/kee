@@ -295,6 +295,9 @@ enum Commands {
     },
     /// Add an entry with optional fields and attachments
     Add {
+        /// Hop-style database selector: number (`1`, `2`), name (`life`, `tech`), or unique prefix (`l`, `t`)
+        #[arg(value_name = "TARGET", conflicts_with_all = ["scope", "database", "key_file"])]
+        target: Option<String>,
         /// Use another database for this entry
         #[arg(long)]
         database: Option<PathBuf>,
@@ -304,7 +307,7 @@ enum Commands {
         #[arg(long)]
         trash_originals: bool,
         /// Bind the verified entry in the selected scope's catalog after Save
-        #[arg(long, requires = "scope", conflicts_with_all = ["database", "key_file"])]
+        #[arg(long, requires = "scope", conflicts_with_all = ["database", "key_file", "target"])]
         bind: Option<String>,
         /// Bind this exact attachment instead of the sole attachment
         #[arg(long, requires = "bind", conflicts_with_all = ["field", "env"])]
@@ -316,14 +319,21 @@ enum Commands {
         #[arg(long, requires = "bind")]
         env: Option<String>,
     },
-    /// Choose the existing database; no passwords are saved
+    /// Register or list configured KeePass databases; no passwords are saved
     Config {
-        #[arg(long)]
-        database: PathBuf,
+        /// Path to an existing .kdbx database
+        #[arg(long, required_unless_present = "list")]
+        database: Option<PathBuf>,
+        /// Custom vault name (alternative to --scope life|tech, e.g. --vault aveni)
+        #[arg(long, conflicts_with = "scope")]
+        vault: Option<String>,
         #[arg(long)]
         key_file: Option<PathBuf>,
         #[arg(long, default_value = config::DEFAULT_CLI)]
         cli: PathBuf,
+        /// List configured databases with their Hop-style numbers without unlocking
+        #[arg(long, conflicts_with_all = ["database", "key_file", "vault"])]
+        list: bool,
     },
     /// Check the configured database and KeePassXC installation without unlocking
     Doctor,
@@ -1538,24 +1548,51 @@ fn run() -> Result<()> {
         Commands::MatchUnlock { socket } => read::match_unlock_helper(&socket)?,
         Commands::Config {
             database,
+            vault,
             key_file,
             cli,
+            list,
         } => {
+            if list {
+                let vaults = config::list_vaults()?;
+                if vaults.is_empty() {
+                    println!(
+                        "No databases configured. Run: kee config --scope life --database /path/to/LIFE.kdbx"
+                    );
+                } else {
+                    for (i, v) in vaults.iter().enumerate() {
+                        println!("{}  {:<12}  {}", i + 1, v.name, v.config.database.display());
+                    }
+                }
+                return Ok(());
+            }
+            let database = database.context("Supply --database /path/to/database.kdbx")?;
             let mut c = Config {
                 database,
                 key_file,
                 cli,
             };
-            let scope = required_scope()?;
-            c.save(scope)?;
-            eprintln!(
-                "{} Scope {} configured: {}",
-                style("✓").green(),
-                scope,
-                c.database.display()
-            );
+            if let Some(name) = vault {
+                c.save_named(&name)?;
+                eprintln!(
+                    "{} Vault {} configured: {}",
+                    style("✓").green(),
+                    name.trim().to_ascii_lowercase(),
+                    c.database.display()
+                );
+            } else {
+                let scope = required_scope()?;
+                c.save(scope)?;
+                eprintln!(
+                    "{} Scope {} configured: {}",
+                    style("✓").green(),
+                    scope,
+                    c.database.display()
+                );
+            }
         }
         Commands::Add {
+            target,
             database,
             key_file,
             trash_originals,
@@ -1571,12 +1608,46 @@ fn run() -> Result<()> {
                     key_file,
                     cli: config::DEFAULT_CLI.into(),
                 }
-            } else {
-                let mut c = Config::load(required_scope()?)?;
+            } else if let Some(target) = target {
+                config::resolve_vault(&target)?.config
+            } else if let Some(scope) = scope {
+                let mut c = Config::load(scope)?;
                 if key_file.is_some() {
                     c.key_file = key_file;
                 }
                 c
+            } else {
+                ensure!(
+                    io::IsTerminal::is_terminal(&io::stdin())
+                        && io::IsTerminal::is_terminal(&io::stderr()),
+                    "Choose a database (`kee add 1`, --scope life, --scope tech) or run `kee add` in an interactive Terminal"
+                );
+                let vaults = config::list_vaults()?;
+                ensure!(
+                    !vaults.is_empty(),
+                    "No databases configured yet. Run: kee config --scope life --database /path/to/LIFE.kdbx"
+                );
+                if vaults.len() == 1 {
+                    vaults[0].config.clone()
+                } else {
+                    let items: Vec<(String, String)> = vaults
+                        .iter()
+                        .map(|v| {
+                            let fname = v
+                                .config
+                                .database
+                                .file_name()
+                                .map(|f| f.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| v.config.database.display().to_string());
+                            (v.name.clone(), fname)
+                        })
+                        .collect();
+                    let Some(idx) = ui::pick_numbered("Add entry — pick database", &items)?
+                    else {
+                        bail!("Cancelled; nothing was saved");
+                    };
+                    vaults[idx].config.clone()
+                }
             };
             let alias = if let Some(name) = bind {
                 let scope = required_scope()?;

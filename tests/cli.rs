@@ -517,3 +517,76 @@ fn script_binds_exactly_lists_metadata_and_delivers_whole_attachment() {
     let event: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
     assert_eq!(event["workflow"], "read");
 }
+
+#[test]
+fn config_lists_ordered_vaults_and_add_resolves_hop_targets() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("kee-home");
+    let life_db = dir.path().join("LIFE.kdbx");
+    let tech_db = dir.path().join("TECH.kdbx");
+    let aveni_db = dir.path().join("Aveni.kdbx");
+    for p in [&life_db, &tech_db, &aveni_db] {
+        fs::write(p, b"placeholder").unwrap();
+    }
+    let kee = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_kee"))
+            .env("KEE_HOME", &home)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    assert!(
+        kee(&[
+            "config",
+            "--scope",
+            "tech",
+            "--database",
+            tech_db.to_str().unwrap()
+        ])
+        .status
+        .success()
+    );
+    assert!(
+        kee(&[
+            "config",
+            "--scope",
+            "life",
+            "--database",
+            life_db.to_str().unwrap()
+        ])
+        .status
+        .success()
+    );
+    assert!(
+        kee(&[
+            "config",
+            "--vault",
+            "aveni",
+            "--database",
+            aveni_db.to_str().unwrap()
+        ])
+        .status
+        .success()
+    );
+    let listed = kee(&["config", "--list"]);
+    assert!(listed.status.success());
+    let out = String::from_utf8_lossy(&listed.stdout);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 3);
+    assert!(lines[0].starts_with("1  life"));
+    assert!(lines[1].starts_with("2  tech"));
+    assert!(lines[2].starts_with("3  aveni"));
+
+    // Valid Hop target #1 resolves cleanly (and then fails only because stdin is non-TTY)
+    let add1 = kee(&["add", "1"]);
+    assert!(!add1.status.success());
+    assert!(String::from_utf8_lossy(&add1.stderr).contains("interactive Terminal"));
+
+    // Out-of-range Hop target #9 fails with clear vault list before TTY check
+    let add9 = kee(&["add", "9"]);
+    assert!(!add9.status.success());
+    let err9 = String::from_utf8_lossy(&add9.stderr);
+    assert!(err9.contains("Database #9 does not exist"));
+    assert!(err9.contains("1 life"));
+}

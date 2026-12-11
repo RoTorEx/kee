@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-11
+
+
 - Add a fast, lightweight native macOS AppKit GUI window as the default for `kee add` (no extra dependencies, single binary): segmented vault tabs (`1 · life`, `2 · tech`, switchable anytime by click or `⌘1`/`⌘2`, pre-selected by `kee add 1` / `kee add life` / `kee add --scope tech`), native Name/Username/URL/Password (with Show/Hide + 24-char generator)/multi-line Notes, Finder picker & drag-and-drop file attachments, custom protected attributes, full `⌘C`/`⌘V`/`⌘A`/`⌘Z` Edit menu, and async inline-validated saving (retains typed fields if master password is wrong or KeePassXC is open). Pass `--tui` for the terminal form.
 
 ## [0.5.4] - 2026-12-11

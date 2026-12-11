@@ -17,7 +17,7 @@ use kee::{
     audit::{self, Attempt},
     broker,
     config::{self, Config, Scope},
-    http_proxy, mappings, read, transfer, ui, vault,
+    gui_add, http_proxy, mappings, read, transfer, ui, vault,
 };
 use std::{
     ffi::OsString,
@@ -306,6 +306,9 @@ enum Commands {
         /// Move attached originals to Trash after a verified save
         #[arg(long)]
         trash_originals: bool,
+        /// Use the terminal form instead of the native macOS window
+        #[arg(long)]
+        tui: bool,
         /// Bind the verified entry in the selected scope's catalog after Save
         #[arg(long, requires = "scope", conflicts_with_all = ["database", "key_file", "target"])]
         bind: Option<String>,
@@ -1596,11 +1599,109 @@ fn run() -> Result<()> {
             database,
             key_file,
             trash_originals,
+            tui,
             bind,
             attachment_name,
             field,
             env,
         } => {
+            let force_tui = tui || std::env::var_os("KEE_ADD_TUI").is_some_and(|v| v == "1");
+            let use_gui =
+                !force_tui && gui_add::available() && io::IsTerminal::is_terminal(&io::stdin());
+
+            if use_gui {
+                let (vaults, initial_idx, allow_tab_switch) = if let Some(database) = database {
+                    ensure!(scope.is_none(), "Use either --scope or --database for add");
+                    let c = Config {
+                        database,
+                        key_file,
+                        cli: config::DEFAULT_CLI.into(),
+                    };
+                    (vec![gui_add::single_vault(c)], 0, false)
+                } else {
+                    let mut vaults = config::list_vaults()?;
+                    ensure!(
+                        !vaults.is_empty(),
+                        "No databases configured yet. Run: kee config --scope life --database /path/to/LIFE.kdbx"
+                    );
+                    let initial_idx = if let Some(ref target) = target {
+                        let resolved = config::resolve_vault(target)?;
+                        vaults
+                            .iter()
+                            .position(|v| v.name == resolved.name)
+                            .unwrap_or(0)
+                    } else if let Some(scope) = scope {
+                        let wanted = scope.to_string();
+                        if let Some(pos) = vaults.iter().position(|v| v.name == wanted) {
+                            if let Some(kf) = key_file {
+                                vaults[pos].config.key_file = Some(kf);
+                            }
+                            pos
+                        } else {
+                            let mut c = Config::load(scope)?;
+                            if key_file.is_some() {
+                                c.key_file = key_file;
+                            }
+                            vaults.push(config::NamedVault {
+                                name: wanted,
+                                config: c,
+                            });
+                            vaults.len() - 1
+                        }
+                    } else {
+                        0
+                    };
+                    (vaults, initial_idx, bind.is_none())
+                };
+
+                let gui_alias = if let Some(name) = bind {
+                    let scope = required_scope()?;
+                    let path = scope.catalog_path()?;
+                    let source = read::BindSource::new(field, env, attachment_name)?;
+                    read::Catalog::check_alias(&path, &vaults[initial_idx].config, &name)?;
+                    Some(gui_add::GuiAlias {
+                        scope,
+                        path,
+                        name,
+                        source,
+                    })
+                } else {
+                    None
+                };
+
+                match gui_add::run(
+                    vaults,
+                    initial_idx,
+                    allow_tab_switch,
+                    trash_originals,
+                    gui_alias,
+                )? {
+                    Some(receipt) => {
+                        println!(
+                            "{} Saved to {} (_inbox) in {:.1}s",
+                            style("✓").green(),
+                            receipt.vault_name,
+                            receipt.elapsed_secs
+                        );
+                        println!("  Entry  · {}", receipt.saved.entry_id);
+                        println!("  Backup · {}", receipt.saved.backup.display());
+                        if let Some(alias) = receipt.bound_alias {
+                            println!("  Bound  · {alias} → {}", receipt.saved.entry_id);
+                        }
+                        if receipt.retained_originals > 0 {
+                            println!(
+                                "  Kept {} original(s) (changed or Trash failed)",
+                                receipt.retained_originals
+                            );
+                        }
+                    }
+                    None => {
+                        eprintln!("Cancelled; nothing was saved.");
+                    }
+                }
+                return Ok(());
+            }
+
             let c = if let Some(database) = database {
                 ensure!(scope.is_none(), "Use either --scope or --database for add");
                 Config {

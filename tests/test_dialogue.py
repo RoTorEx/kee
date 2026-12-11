@@ -62,7 +62,7 @@ class Terminal:
 def terminal(args, home, columns=46, binary=BIN):
     pid, fd = pty.fork()
     if pid == 0:
-        os.execve(binary, [str(binary), *args], dict(os.environ, KEE_HOME=str(home)))
+        os.execve(binary, [str(binary), *args], dict(os.environ, KEE_HOME=str(home), KEE_ADD_TUI="1"))
     try:
         tty = Terminal(fd)
         tty.resize(columns)

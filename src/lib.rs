@@ -2,6 +2,8 @@ pub mod audit;
 #[cfg(target_os = "macos")]
 pub mod broker;
 pub mod config;
+#[cfg(target_os = "macos")]
+pub mod gui_add;
 pub mod http_proxy;
 pub mod input;
 pub mod mappings;

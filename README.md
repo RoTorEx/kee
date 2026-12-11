@@ -5,9 +5,10 @@ credentials to commands. Rust, Apple Silicon macOS, KDBX4, and KeePassXC in
 /Applications. Personal capture and dev reads use independently configured databases.
 
 ```sh
-kee add        # instant 1-key numbered picker (1 life, 2 tech, ...)
-kee add 1      # jump straight to #1 (life)
-kee add life   # or by name / unique prefix (`kee add l`)
+kee add        # native macOS New Entry window with switchable vault tabs (1 · life | 2 · tech)
+kee add 1      # open window pre-selected on #1 (life)
+kee add tech   # open window pre-selected on tech (or --scope tech)
+kee add --tui  # terminal form fallback
 kee config --list
 ```
 

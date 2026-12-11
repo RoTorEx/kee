@@ -18,6 +18,7 @@ from pathlib import Path
 BIN = Path(os.environ.get("CARGO_TARGET_DIR", Path.home() / "construction_side/kee/target")) / "debug/kee"
 BACK_TAB = b"\x1b[Z"
 RIGHT = b"\x1b[C"
+UP = b"\x1b[A"
 DOWN = b"\x1b[B"
 NATIVE = "/Applications/KeePassXC.app/Contents/MacOS/keepassxc-cli"
 PASSWORD = b"synthetic-only keeper\n"
@@ -92,52 +93,52 @@ class DialogueTests(unittest.TestCase):
                 for file in files:
                     file.write_bytes(b"synthetic file bytes")
                 with terminal(["add", "--database", str(db)], root / "home", columns) as tty:
-                    tty.wait(b"Entry draft")
+                    tty.wait(b"New Entry")
                     tty.wait(b"Esc Cancel")
-                    tty.send(b"\r", b"Title is required")
+                    # Ctrl+S with empty Name validates required title
+                    tty.send(b"\x13", b"Title is required")
                     tty.paste(b"bad multiline\nname", b"Paste one line")
                     tty.send(b"AF synthetic draft", b"AF synthetic draft")
                     self.assertNotIn(b"Database password", tty.transcript)
                     self.assertNotIn(b"Kee \xc2\xb7 Add attachments", tty.transcript)
 
-                    tty.send(b"\tsynthetic-user", b"synthetic-user")
-                    tty.send(b"\tsynthetic-url", b"synthetic-url")
-                    frame = tty.send(BACK_TAB * 3, b"Arrows Move").rsplit(b"Entry draft", 1)[-1]
-                    self.assertNotIn(b"synthetic-user", frame)
-                    self.assertNotIn(b"synthetic-url", frame)
-                    self.assertEqual(frame.count(b"Present"), 2)
+                    # Enter advances cleanly field-by-field: Name -> Username -> URL -> Password -> Notes -> Buttons
+                    tty.send(b"\rsynthetic-user", b"synthetic-user")
+                    tty.send(b"\rsynthetic-url", b"synthetic-url")
+                    tty.send(b"\rsynthetic-hidden-entry-password", "••••••".encode())
+                    self.assertNotIn(b"synthetic-hidden-", tty.transcript)
+                    tty.send(b"\rsynthetic-inline-note", b"synthetic-inline-note")
+                    tty.send(b"\r", b"Switch")
 
                     tty.send(b"f", "Attachments ›".encode())
                     paths = " ".join(shlex.quote(str(file)) for file in files).encode()
                     frame = tty.paste(paths, b"second.env", accept=True)
                     self.assertIn(b"first file.json", frame)
-                    tty.wait(b"Arrows Move")
+                    tty.wait(b"Switch")
 
                     tty.send(b"A", "Attribute name ›".encode())
-                    tty.send(b"\x1b", b"Entry draft")
+                    tty.send(b"\x1b", b"New Entry")
                     tty.send(b"A", "Attribute name ›".encode())
                     tty.send(b"Client token\r", "Protected value ›".encode())
-                    tty.send(b"synthetic-hidden-attribute\r", b"Protected attributes")
-                    tty.wait(b"Arrows Move")
+                    tty.send(b"synthetic-hidden-attribute\r", b"Client token")
+                    tty.wait(b"Switch")
 
-                    tty.send(b"\t\t\t\tsynthetic-hidden-entry-password", b"********")
-                    self.assertNotIn(b"synthetic-hidden-", tty.transcript)
-                    tty.send(b"\t\tN", "Notes ›".encode())
-                    tty.paste(b"synthetic-hidden-note\nsecond line", "Notes · Present".encode(), accept=True)
-                    tty.wait(b"Arrows Move")
+                    # Up arrow jumps back into fields, Down arrow returns to buttons
+                    tty.send(UP, b"Enter Next")
+                    tty.send(DOWN, b"Switch")
 
                     # From Save, the seventh action removes one file.
                     tty.send(RIGHT * 6 + b"\r", b"Esc Back")
                     start = len(tty.transcript)
-                    tty.send(DOWN * 2 + b"\r", b"Entry draft")
+                    tty.send(DOWN * 2 + b"\r", b"New Entry")
                     tty.wait(b"Esc Cancel", start)
-                    frame = tty.transcript[start:].split(b"Entry draft", 1)[1]
+                    frame = tty.transcript[start:].split(b"New Entry", 1)[1]
                     self.assertIn(b"first file.json", frame)
                     self.assertNotIn(b"second.env", frame)
 
                     start = len(tty.transcript)
                     tty.resize(62)
-                    tty.wait(b"Entry draft", start)
+                    tty.wait(b"New Entry", start)
                     tty.send(b"\x1b", b"Cancelled; nothing was saved")
                     self.assertTrue(termios.tcgetattr(tty.fd)[3] & termios.ECHO)
                     self.assertNotIn(b"synthetic-hidden-", tty.transcript)
@@ -151,7 +152,8 @@ class DialogueTests(unittest.TestCase):
             db.write_bytes(b"synthetic placeholder")
             with terminal(["add", "--database", str(db)], root / "home") as tty:
                 tty.wait(b"Esc Cancel")
-                tty.send(b"Fast entry\r", b"Unlock to save")
+                # Stepping Enter through all 5 fields lands on [ Save entry ], next Enter unlocks
+                tty.send(b"Fast entry\r\r\r\r\r\r", b"Unlock to save")
                 tty.wait((b"Database password", b"Save and quit KeePassXC"))
                 self.assertNotIn(b"Entry overview", tty.transcript)
             self.assertEqual(db.read_bytes(), b"synthetic placeholder")
@@ -168,7 +170,7 @@ class DialogueTests(unittest.TestCase):
             )
             with terminal(["add", "--scope", "tech", "--bind", "demo"], home) as tty:
                 tty.wait(b"Esc Cancel")
-                tty.send(b"Fast entry\r", b"Add one attachment")
+                tty.send(b"Fast entry\x13", b"Add one attachment")
                 self.assertNotIn(b"Database password", tty.transcript)
                 tty.send(b"\x03", b"Cancelled; nothing was saved")
 

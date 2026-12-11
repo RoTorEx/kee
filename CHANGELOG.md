@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Redesign `kee add` entry form with clean visual sections (`FIELDS`, `EXTRAS`, highlighted action buttons `[ Save entry ]` / `[ + Files ]` / `[ + Attribute ]`), visible non-secret values (keeping `Password` masked with `•`), full `↑`/`↓` + `←`/`→` keyboard navigation across fields and buttons, `Enter` stepping field-by-field to `[ Save entry ]`, and `Ctrl+S` quick-save.
+
 ## [0.5.3] - 2026-12-11
 
 

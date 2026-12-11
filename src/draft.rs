@@ -1,6 +1,6 @@
 use super::prompt_input;
 use anyhow::{Context, Result, ensure};
-use console::{measure_text_width, truncate_str};
+use console::{measure_text_width, style, truncate_str};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use kee::{
     config::{self, Config, Scope},
@@ -15,13 +15,7 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-const FIELDS: [&str; 5] = [
-    "Name → Title",
-    "Username → UserName",
-    "URL",
-    "Entry password → Password",
-    "Notes → Notes",
-];
+const FIELDS: [&str; 5] = ["Name", "Username", "URL", "Password", "Notes"];
 
 pub struct Alias {
     pub scope: Scope,
@@ -45,12 +39,12 @@ impl Action {
     fn label(self) -> &'static str {
         match self {
             Self::Save => "Save entry",
-            Self::Files => "F · Add files",
-            Self::Attribute => "A · Add attribute",
-            Self::Notes => "N · Notes",
-            Self::EditAttribute => "Edit attribute",
-            Self::RemoveAttribute => "Remove attribute",
-            Self::RemoveFile => "Remove file",
+            Self::Files => "+ Files",
+            Self::Attribute => "+ Attribute",
+            Self::Notes => "Notes (hidden)",
+            Self::EditAttribute => "Edit attr",
+            Self::RemoveAttribute => "- Attr",
+            Self::RemoveFile => "- File",
         }
     }
 }
@@ -115,91 +109,167 @@ impl Editor {
         message: Option<&str>,
     ) -> Result<()> {
         let columns = Frame::columns();
+        let rule_w = columns.saturating_sub(4).clamp(24, 76);
+        let rule = format!("  {}", style("─".repeat(rule_w)).dim());
         let mut rows = Vec::new();
         let mut focus_row = 0;
         let mut caret = None;
+
+        rows.push(format!("  {}", style("FIELDS").bold().dim()));
+        rows.push(String::new());
+
         for (index, (label, value)) in FIELDS.into_iter().zip(fields(draft)).enumerate() {
             let active = matches!(self.focus, Focus::Field(active) if active == index);
-            let marker = if active { "›" } else { " " };
-            let label_width = if columns >= 55 {
-                25
+            let marker = if active {
+                format!("{}", style("›").cyan().bold())
             } else {
-                measure_text_width(label)
+                " ".to_owned()
             };
-            let prefix = format!("  {marker} {label:<label_width$} ");
+            let padded_label = format!("{label:<10}");
+            let styled_label = if active {
+                format!("{}", style(&padded_label).cyan().bold())
+            } else {
+                format!("{}", style(&padded_label).dim())
+            };
+            let sep = if active {
+                format!("{}", style("│").cyan())
+            } else {
+                format!("{}", style("│").dim())
+            };
+            let prefix = format!("  {marker} {styled_label} {sep} ");
             let prefix_width = measure_text_width(&prefix);
-            let available = columns.saturating_sub(prefix_width);
-            let (display, position) = if !active && index != 0 {
-                let state = if value.is_empty() { "Empty" } else { "Present" };
-                (state.into(), 0)
-            } else if index == 3 {
-                let mask = "*".repeat(value.chars().take(available).count());
-                let position = value[..self.cursor]
-                    .chars()
-                    .take(available.saturating_sub(1))
-                    .count();
-                (mask, position)
+            let available = columns.saturating_sub(prefix_width).max(8);
+
+            let (display, position) = if index == 3 {
+                if value.is_empty() && !active {
+                    (format!("{}", style("(empty)").dim()), 0)
+                } else {
+                    let mask = "•".repeat(value.chars().take(available).count());
+                    let pos = value[..self.cursor]
+                        .chars()
+                        .take(available.saturating_sub(1))
+                        .count();
+                    let rendered = if active {
+                        format!("{}", style(&mask).bold())
+                    } else {
+                        format!("{}", style(&mask).green())
+                    };
+                    (rendered, pos)
+                }
             } else if active {
                 let shown = if index == 4 {
                     ui::one_line(value)
                 } else {
                     value.to_owned()
                 };
-                ui::edit_window(&shown, self.cursor.min(shown.len()), available)
+                let (win, pos) = ui::edit_window(&shown, self.cursor.min(shown.len()), available);
+                (format!("{}", style(win).bold()), pos)
+            } else if value.is_empty() {
+                (format!("{}", style("(empty)").dim()), 0)
             } else {
-                (truncate_str(value, available, "…").into_owned(), 0)
+                let shown = if index == 4 {
+                    ui::one_line(value)
+                } else {
+                    value.to_owned()
+                };
+                (truncate_str(&shown, available, "…").into_owned(), 0)
             };
+
             if active {
                 focus_row = rows.len();
                 caret = Some(prefix_width + position);
             }
-            rows.push(prefix + &display);
+            rows.push(format!("{prefix}{display}"));
         }
-        if !draft.attributes.is_empty() {
-            rows.push("  Protected attributes".into());
-            rows.extend(draft.attributes.keys().map(|name| format!("    {name}")));
-        }
-        if !draft.attachments.is_empty() {
-            rows.push("  Files".into());
-            rows.extend(
-                draft
-                    .attachments
-                    .iter()
-                    .map(|file| format!("    {}", file.name)),
-            );
-        }
-        if !draft.notes.is_empty() {
-            rows.push("  Notes · Present".into());
-        }
+
         rows.push(String::new());
+        rows.push(format!("  {}", style("EXTRAS").bold().dim()));
+        let files_summary = if draft.attachments.is_empty() {
+            format!("{}", style("(none)").dim())
+        } else {
+            let names = draft
+                .attachments
+                .iter()
+                .map(|f| f.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{}", style(names).cyan())
+        };
+        rows.push(format!(
+            "    {} {} {}",
+            style(format!("{:<10}", "Files")).dim(),
+            style("│").dim(),
+            files_summary
+        ));
+
+        let attrs_summary = if draft.attributes.is_empty() {
+            format!("{}", style("(none)").dim())
+        } else {
+            let names = draft
+                .attributes
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{} {}", style(names).magenta(), style("[hidden]").dim())
+        };
+        rows.push(format!(
+            "    {} {} {}",
+            style(format!("{:<10}", "Attributes")).dim(),
+            style("│").dim(),
+            attrs_summary
+        ));
+
+        rows.push(String::new());
+        rows.push(rule);
+        rows.push(String::new());
+
         let mut line = "  ".to_owned();
         for (index, action) in actions.iter().enumerate() {
             let active = matches!(self.focus, Focus::Action(active) if active == index);
-            let label = if active {
-                format!("› {}", action.label())
+            let raw_pill = format!("[ {} ]", action.label());
+            let styled_pill = if active {
+                if matches!(action, Action::Save) {
+                    format!("{}", style(&raw_pill).black().on_green().bold())
+                } else {
+                    format!("{}", style(&raw_pill).black().on_cyan().bold())
+                }
+            } else if matches!(action, Action::Save) {
+                format!("{}", style(&raw_pill).green())
             } else {
-                action.label().into()
+                format!("{}", style(&raw_pill).dim())
             };
-            if line.len() > 2 && measure_text_width(&line) + measure_text_width(&label) > columns {
+            let cur_w = measure_text_width(&line);
+            let pill_w = measure_text_width(&raw_pill);
+            if cur_w > 2 && cur_w + pill_w + 2 > columns {
                 rows.push(line);
                 line = "  ".to_owned();
             }
             if active {
                 focus_row = rows.len();
             }
-            line.push_str(&label);
-            line.push_str("   ");
+            line.push_str(&styled_pill);
+            line.push_str("  ");
         }
         rows.push(line);
+
         let mut footer = Vec::new();
         if let Some(message) = message {
-            footer.push(format!("  ! {}", ui::one_line(message)));
+            footer.push(format!(
+                "  {} {}",
+                style("!").red().bold(),
+                style(ui::one_line(message)).yellow()
+            ));
         }
-        footer.push(match self.focus {
-            Focus::Field(_) => "  Enter Save · Tab Fields · Shift+Tab Actions".into(),
-            Focus::Action(_) => "  Arrows Move · Enter Select · A/F/N".into(),
-        });
-        footer.push("  Esc Cancel".into());
+        footer.push(format!(
+            "  {}",
+            style(match self.focus {
+                Focus::Field(_) => "Enter Next · ↑↓ Move · ←→ Cursor",
+                Focus::Action(_) => "←→ Switch · ↑ Fields · Enter Run · F/A/N",
+            })
+            .dim()
+        ));
+        footer.push(format!("  {}", style("Ctrl+S Save · Esc Cancel").dim()));
         frame.draw(header, &rows, &footer, focus_row, caret)
     }
 
@@ -217,8 +287,13 @@ impl Editor {
             match event::read()? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => {
                     ensure!(!ui::cancel_key(key), "Cancelled; nothing was saved");
+                    if key.code == KeyCode::Char('s')
+                        && key.modifiers.contains(KeyModifiers::CONTROL)
+                    {
+                        return Ok(Action::Save);
+                    }
                     if key.code == KeyCode::BackTab
-                        || key.code == KeyCode::Tab && key.modifiers.contains(KeyModifiers::SHIFT)
+                        || (key.code == KeyCode::Tab && key.modifiers.contains(KeyModifiers::SHIFT))
                     {
                         self.focus(
                             draft,
@@ -228,6 +303,7 @@ impl Editor {
                                 Focus::Action(_) => Focus::Field(FIELDS.len() - 1),
                             },
                         );
+                        notice = None;
                         continue;
                     }
                     if key.code == KeyCode::Tab {
@@ -241,23 +317,43 @@ impl Editor {
                                 Focus::Action(_) => Focus::Field(0),
                             },
                         );
+                        notice = None;
                         continue;
                     }
                     match self.focus {
-                        Focus::Field(index) => {
-                            if key.code == KeyCode::Enter {
-                                return Ok(Action::Save);
+                        Focus::Field(index) => match key.code {
+                            KeyCode::Enter | KeyCode::Down => {
+                                if index + 1 < FIELDS.len() {
+                                    self.focus(draft, Focus::Field(index + 1));
+                                } else {
+                                    self.focus(draft, Focus::Action(0));
+                                }
+                                notice = None;
                             }
-                            ui::edit_line(field(draft, index), &mut self.cursor, key);
-                        }
+                            KeyCode::Up => {
+                                if index > 0 {
+                                    self.focus(draft, Focus::Field(index - 1));
+                                } else {
+                                    self.focus(draft, Focus::Action(0));
+                                }
+                                notice = None;
+                            }
+                            _ => ui::edit_line(field(draft, index), &mut self.cursor, key),
+                        },
                         Focus::Action(index) => match key.code {
                             KeyCode::Enter | KeyCode::Char(' ') => return Ok(actions[index]),
-                            KeyCode::Left | KeyCode::Up => {
+                            KeyCode::Left => {
                                 self.focus =
-                                    Focus::Action((index + actions.len() - 1) % actions.len())
+                                    Focus::Action((index + actions.len() - 1) % actions.len());
                             }
-                            KeyCode::Right | KeyCode::Down => {
-                                self.focus = Focus::Action((index + 1) % actions.len())
+                            KeyCode::Right => {
+                                self.focus = Focus::Action((index + 1) % actions.len());
+                            }
+                            KeyCode::Up => {
+                                self.focus(draft, Focus::Field(FIELDS.len() - 1));
+                            }
+                            KeyCode::Down => {
+                                self.focus(draft, Focus::Field(0));
                             }
                             KeyCode::Char(ch)
                                 if !key.modifiers.intersects(
@@ -416,20 +512,27 @@ pub fn add(config: &Config, trash_originals: bool, alias: Option<Alias>) -> Resu
         .database
         .file_name()
         .unwrap_or(config.database.as_os_str());
+    let rule_w = ui::Frame::columns().saturating_sub(4).clamp(24, 76);
     let mut header = vec![
-        "  Kee · Entry draft".into(),
+        String::new(),
         format!(
-            "  {} → _inbox",
-            ui::one_line(&database_name.to_string_lossy())
+            "  {}  {}   {}   {}",
+            style("Kee").cyan().bold(),
+            style("New Entry").bold(),
+            style("·").dim(),
+            style(format!(
+                "{} → _inbox",
+                ui::one_line(&database_name.to_string_lossy())
+            ))
+            .green()
         ),
-        format!(
-            "  Database · {}",
-            ui::one_line(&config.database.to_string_lossy())
-        ),
+        format!("  {}", style("─".repeat(rule_w)).dim()),
+        String::new(),
     ];
     if let Some(alias) = &alias {
         header.push(format!(
-            "  Bind {} · {}",
+            "  {} {} · {}",
+            style("Bind").cyan(),
             alias.name,
             alias.source.description()
         ));

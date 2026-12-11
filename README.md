@@ -74,8 +74,10 @@ Use the exact entry UUID and filename to bind in one unlock. If the UUID is
 unknown, search and select the entry and file in one list.
 
 ```sh
+kee match                     # native macOS Map Credentials window on tech (0 flags!)
+kee match cloudflare-token    # pre-fill alias & search filter in the native window
 kee match --scope tech calendar-client --entry-uuid "$entry_id" --attachment-name calendar-oauth.json
-kee match --scope tech calendar-client --attachment --query Calendar
+kee match --scope tech calendar-client --attachment --query Calendar --tui
 kee match --scope tech openrouter-local --entry-uuid "$entry_id" --field "API Token" --env OPENROUTER_API_KEY
 ```
 
@@ -86,11 +88,13 @@ database, entry path or UUID, source and delivery channel. `--list --json`
 emits the versioned catalog for a script. Listing uses catalog metadata without
 unlocking the database.
 
-By default the hidden password prompt is in the current local TTY.
-`--terminal` opens one native Terminal window for the entire selection. Both
-interactive prompts show the mapping and the consumer executable's name before
-the master password. Each one-shot read unlocks independently. `--password-stdin` requires a
-private pipe from a trusted caller. Exact `match` also supports that flag.
+By default `kee read` prompts in the current local TTY, while `--terminal` and
+`kee broker unlock` open a native macOS floating **Unlock Vault** dialog showing
+the vault name, caller command/target, and requested aliases (with inline
+wrong-password retry and zero `Terminal.app` popups; falls back to Terminal when
+headless or when `KEE_FORCE_TERMINAL_WINDOW=1` / `--tui` is set). Each one-shot
+read unlocks independently. `--password-stdin` requires a private pipe from a
+trusted caller. Exact `match` also supports that flag.
 
 Keep the catalog and consumer trusted. Code running in the consumer can read
 its own environment and can disclose received values. See

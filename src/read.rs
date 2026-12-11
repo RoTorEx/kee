@@ -1364,6 +1364,15 @@ pub fn terminal_values(
     consumer: Option<String>,
     timeout: Duration,
 ) -> Result<Values> {
+    #[cfg(target_os = "macos")]
+    if crate::gui_dialogs::enabled() {
+        return crate::gui_dialogs::unlock_values(
+            &config,
+            &selection,
+            identify,
+            consumer.as_deref(),
+        );
+    }
     let count = selection.len();
     // A short path avoids the macOS Unix socket path-length limit. The private
     // directory is metadata-only; no password or selected value is stored in it.
@@ -1456,6 +1465,24 @@ pub fn terminal_match(
     replace: bool,
     timeout: Duration,
 ) -> Result<Uuid> {
+    #[cfg(target_os = "macos")]
+    if entry_uuid.is_none() && crate::gui_dialogs::enabled() {
+        let bound = crate::gui_dialogs::run_match(
+            config,
+            catalog_path,
+            crate::gui_dialogs::MatchGuiOpts {
+                alias: Some(alias),
+                env,
+                field,
+                query,
+                replace,
+            },
+        )?;
+        return bound
+            .last()
+            .map(|(_, id)| *id)
+            .context("[cancelled] Match cancelled by operator");
+    }
     let dir = tempfile::Builder::new()
         .prefix("kee-match-")
         .tempdir_in("/private/tmp")?;

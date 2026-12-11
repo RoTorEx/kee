@@ -17,7 +17,7 @@ use kee::{
     audit::{self, Attempt},
     broker,
     config::{self, Config, Scope},
-    gui_add, http_proxy, mappings, read, transfer, ui, vault,
+    gui_add, gui_dialogs, http_proxy, mappings, read, transfer, ui, vault,
 };
 use std::{
     ffi::OsString,
@@ -185,7 +185,7 @@ enum Commands {
         /// Print only the selected entry UUID for a stable catalog binding
         #[arg(long, conflicts_with = "list")]
         identify: bool,
-        /// Request the password in a separate native Terminal window
+        /// Request the password in a native macOS unlock window (falls back to Terminal if headless)
         #[arg(long, conflicts_with = "password_stdin")]
         terminal: bool,
         /// Explicit private-stdin automation; never put passwords in shell commands
@@ -231,23 +231,20 @@ enum Commands {
         /// Print a systemd LoadCredentialEncrypted + Docker Compose tmpfs template for a target group
         #[arg(long)]
         docker_template: Option<String>,
-        /// Request the password in a separate native Terminal window
+        /// Request the password in a native macOS unlock window (falls back to Terminal if headless)
         #[arg(long)]
         terminal: bool,
     },
-    /// Find a vault entry by title or group and bind a persistent alias
+    /// Find a vault entry by title or group and bind a persistent alias (opens native macOS window by default)
     #[command(name = "match")]
     Match {
-        alias: String,
+        /// Optional alias name to pre-fill (required in --tui / --password-stdin mode)
+        alias: Option<String>,
         /// Exact KeePass attribute name (defaults to Input)
         #[arg(long, conflicts_with_all = ["attachment", "attachment_name"])]
         field: Option<String>,
         /// Environment variable supplied to the consumer
-        #[arg(
-            long,
-            required_unless_present_any = ["attachment", "attachment_name"],
-            conflicts_with_all = ["attachment", "attachment_name"]
-        )]
+        #[arg(long, conflicts_with_all = ["attachment", "attachment_name"])]
         env: Option<String>,
         /// Select a whole attachment to deliver to stdin
         #[arg(long)]
@@ -267,7 +264,10 @@ enum Commands {
         /// Replace an existing alias in the catalog
         #[arg(long)]
         replace: bool,
-        /// Request the password and picker in a separate native Terminal window
+        /// Use the terminal picker instead of the native macOS window
+        #[arg(long, conflicts_with = "terminal")]
+        tui: bool,
+        /// Open the native macOS mapping window even from a non-interactive caller
         #[arg(long, conflicts_with = "password_stdin")]
         terminal: bool,
         #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u64).range(1..=900))]
@@ -363,6 +363,9 @@ enum BrokerAction {
         /// Optional lease TTL override, in seconds
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..=broker::MAX_TTL_SECONDS))]
         ttl_seconds: Option<u64>,
+        /// Use terminal password prompt instead of the native macOS unlock window
+        #[arg(long, conflicts_with = "password_stdin")]
+        tui: bool,
         /// Explicit private-stdin automation; never put passwords in shell commands
         #[arg(long)]
         password_stdin: bool,
@@ -729,6 +732,7 @@ fn run() -> Result<()> {
                 target,
                 socket: s,
                 ttl_seconds: ttl_override,
+                tui,
                 password_stdin,
             }) => {
                 read::disable_core_dumps()?;
@@ -739,8 +743,22 @@ fn run() -> Result<()> {
                 let (kind, name) = target.split_once(':').context(
                     "Target must use `group:<name>`, `http:<name>`, or `service:<name>`",
                 )?;
-                let password = read::prompt(password_stdin)?;
-                let unlocked = broker::client_approve(&path, kind, name, &password, ttl_override)?;
+                let unlocked = if !password_stdin && !tui && gui_dialogs::enabled() {
+                    let vault_file = Config::load(Scope::Tech)
+                        .ok()
+                        .and_then(|c| {
+                            c.database
+                                .file_name()
+                                .map(|f| f.to_string_lossy().into_owned())
+                        })
+                        .unwrap_or_else(|| "TECH.kdbx".to_owned());
+                    gui_dialogs::unlock_broker(&vault_file, &target, |pw| {
+                        broker::client_approve(&path, kind, name, pw, ttl_override)
+                    })?
+                } else {
+                    let password = read::prompt(password_stdin)?;
+                    broker::client_approve(&path, kind, name, &password, ttl_override)?
+                };
                 println!("Unlocked {unlocked}");
             }
             Some(BrokerAction::Config {
@@ -1452,17 +1470,58 @@ fn run() -> Result<()> {
             alias,
             field,
             env,
-            attachment: _,
+            attachment,
             entry_uuid,
             attachment_name,
             query,
             password_stdin,
             replace,
+            tui,
             terminal,
             timeout_seconds,
             catalog,
         } => {
             read::disable_core_dumps()?;
+            let force_tui = tui || password_stdin || entry_uuid.is_some();
+            let use_gui = !force_tui
+                && gui_dialogs::enabled()
+                && (terminal || io::IsTerminal::is_terminal(&io::stdin()));
+            if use_gui {
+                let effective_scope = scope.unwrap_or(Scope::Tech);
+                let config = Config::load(effective_scope)?;
+                config.validate()?;
+                let path = match catalog {
+                    Some(path) => path,
+                    None => effective_scope.catalog_path()?,
+                };
+                let bound = gui_dialogs::run_match(
+                    config,
+                    path,
+                    gui_dialogs::MatchGuiOpts {
+                        alias,
+                        env,
+                        field,
+                        query,
+                        replace,
+                    },
+                )?;
+                if bound.is_empty() {
+                    eprintln!("Cancelled; no bindings saved.");
+                } else {
+                    for (name, id) in bound {
+                        println!("Bound {name} → {id}");
+                    }
+                }
+                return Ok(());
+            }
+
+            let alias = alias.context(
+                "Supply an alias name in CLI/TUI mode, or run `kee match` in a graphical macOS session",
+            )?;
+            ensure!(
+                env.is_some() || attachment || attachment_name.is_some(),
+                "Provide --env <VAR>, --attachment, or --attachment-name in CLI/TUI mode"
+            );
             let scope = required_scope()?;
             let config = Config::load(scope)?;
             config.validate()?;

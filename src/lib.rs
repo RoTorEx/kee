@@ -4,6 +4,8 @@ pub mod broker;
 pub mod config;
 #[cfg(target_os = "macos")]
 pub mod gui_add;
+#[cfg(target_os = "macos")]
+pub mod gui_dialogs;
 pub mod http_proxy;
 pub mod input;
 pub mod mappings;

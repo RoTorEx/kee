@@ -143,7 +143,10 @@ fn save_payload_in(
     );
 
     let started = Instant::now();
+    #[cfg(not(test))]
     let saved = vault::save(&vault.config, &draft, &master_pw, backup_dir)?;
+    #[cfg(test)]
+    let saved = vault::save_fixture(&vault.config, &draft, &master_pw, backup_dir)?;
     drop(master_pw);
 
     let mut bound_alias = None;

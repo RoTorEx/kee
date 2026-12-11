@@ -208,7 +208,7 @@ pub fn pick_numbered(title: &str, items: &[(String, String)]) -> Result<Option<u
         String::new(),
         format!(
             "{INDENT}{}",
-            style("1-9 Instant pick · ↑↓ Move · Enter Select · Esc Cancel").dim()
+            style("1-9 or first letter Instant pick · ↑↓ Move · Enter Select · Esc Cancel").dim()
         ),
     ];
     loop {
@@ -234,14 +234,14 @@ pub fn pick_numbered(title: &str, items: &[(String, String)]) -> Result<Option<u
         frame.draw(&header, &body, &footer, selected, None)?;
         match event::read()? {
             Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
-                KeyCode::Esc | KeyCode::Char('q') => return Ok(None),
+                KeyCode::Esc => return Ok(None),
                 KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     return Ok(None);
                 }
-                KeyCode::Up | KeyCode::Char('k') => {
+                KeyCode::Up => {
                     selected = selected.saturating_sub(1);
                 }
-                KeyCode::Down | KeyCode::Char('j') => {
+                KeyCode::Down => {
                     if selected + 1 < items.len() {
                         selected += 1;
                     }
@@ -251,6 +251,33 @@ pub fn pick_numbered(title: &str, items: &[(String, String)]) -> Result<Option<u
                     let idx = (ch as u8 - b'1') as usize;
                     if idx < items.len() {
                         return Ok(Some(idx));
+                    }
+                }
+                KeyCode::Char(ch)
+                    if ch.is_ascii_alphabetic()
+                        && !key.modifiers.intersects(
+                            KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
+                        ) =>
+                {
+                    let lower = ch.to_ascii_lowercase();
+                    let matches: Vec<usize> = items
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, (name, _))| {
+                            name.chars()
+                                .next()
+                                .is_some_and(|first| first.to_ascii_lowercase() == lower)
+                        })
+                        .map(|(i, _)| i)
+                        .collect();
+                    if matches.len() == 1 {
+                        return Ok(Some(matches[0]));
+                    } else if lower == 'q' {
+                        return Ok(None);
+                    } else if lower == 'k' {
+                        selected = selected.saturating_sub(1);
+                    } else if lower == 'j' && selected + 1 < items.len() {
+                        selected += 1;
                     }
                 }
                 _ => {}

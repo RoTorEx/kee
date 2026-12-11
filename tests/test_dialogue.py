@@ -122,7 +122,7 @@ class DialogueTests(unittest.TestCase):
 
                     tty.send(b"\t\t\t\tsynthetic-hidden-entry-password", b"********")
                     self.assertNotIn(b"synthetic-hidden-", tty.transcript)
-                    tty.send(b"\tN", "Notes ›".encode())
+                    tty.send(b"\t\tN", "Notes ›".encode())
                     tty.paste(b"synthetic-hidden-note\nsecond line", "Notes · Present".encode(), accept=True)
                     tty.wait(b"Arrows Move")
 

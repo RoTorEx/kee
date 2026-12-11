@@ -15,11 +15,12 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-const FIELDS: [&str; 4] = [
+const FIELDS: [&str; 5] = [
     "Name → Title",
     "Username → UserName",
     "URL",
     "Entry password → Password",
+    "Notes → Notes",
 ];
 
 pub struct Alias {
@@ -60,8 +61,14 @@ enum Focus {
     Action(usize),
 }
 
-fn fields(draft: &Draft) -> [&str; 4] {
-    [&draft.title, &draft.username, &draft.url, &draft.password]
+fn fields(draft: &Draft) -> [&str; 5] {
+    [
+        &draft.title,
+        &draft.username,
+        &draft.url,
+        &draft.password,
+        &draft.notes,
+    ]
 }
 
 fn field(draft: &mut Draft, index: usize) -> &mut String {
@@ -69,7 +76,8 @@ fn field(draft: &mut Draft, index: usize) -> &mut String {
         0 => &mut draft.title,
         1 => &mut draft.username,
         2 => &mut draft.url,
-        _ => &mut draft.password,
+        3 => &mut draft.password,
+        _ => &mut draft.notes,
     }
 }
 
@@ -132,7 +140,12 @@ impl Editor {
                     .count();
                 (mask, position)
             } else if active {
-                ui::edit_window(value, self.cursor, available)
+                let shown = if index == 4 {
+                    ui::one_line(value)
+                } else {
+                    value.to_owned()
+                };
+                ui::edit_window(&shown, self.cursor.min(shown.len()), available)
             } else {
                 (truncate_str(value, available, "…").into_owned(), 0)
             };
@@ -265,7 +278,7 @@ impl Editor {
                 Event::Paste(value) => {
                     let value = Zeroizing::new(value);
                     if let Focus::Field(index) = self.focus {
-                        if index != 3 && value.chars().any(char::is_control) {
+                        if !matches!(index, 3 | 4) && value.chars().any(char::is_control) {
                             notice = Some("Paste one line into this field".into());
                             continue;
                         }

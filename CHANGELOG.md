@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-11
+
+
 - Support instant first-letter selection (e.g. `l` for `life`, `t` for `tech`) inside the interactive `kee add` database picker in addition to `1-9` and arrow keys.
 - Add the standard KeePass `Notes` field directly as the 5th inline `Tab` step in the `kee add` entry draft (`Name` → `Username` → `URL` → `Password` → `Notes`), while keeping `N · Notes` for hidden multi-line editing.
 

@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-11
+
+
 - Add a native macOS AppKit **Map Credentials** GUI window as the default for `kee match` (zero flags needed: bare `kee match` opens the window on `tech`, or `kee match <alias>` pre-fills fields): unlock vault metadata once (0 secret values), live-search entries/folders/fields, pick any text field or attachment from a dropdown, edit alias/ENV/description, and bind multiple aliases in one session (`⌘↩`). Pass `--tui` or `--password-stdin` for CLI/TUI workflows.
 - Add a native macOS AppKit floating **Unlock Vault** password dialog replacing `Terminal.app` popups for `--terminal` (`kee read --terminal`, `kee http --terminal`, `kee transfer --terminal`) and as the default interactive prompt for `kee broker unlock` (including `svc unlock`): clearly shows the target vault, caller action, and requested aliases with inline wrong-password retry and zero Terminal window clutter. Pass `--tui` or `KEE_FORCE_TERMINAL_WINDOW=1` to fall back to Terminal.
 
